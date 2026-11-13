@@ -1,0 +1,49 @@
+//! `crownos-remoted`: the host side of CrownOS remote desktop.
+//!
+//! It listens on this machine's tailnet addresses only. Every connection is attributed to a
+//! node and an account by tailscaled before a byte of it is read, judged by the user's policy,
+//! put to the user when the policy says to ask, and then handed to crownlink, which already owns
+//! the GPU capture, the encoder, the transport and the guest's virtual output.
+
+mod config;
+mod consent;
+mod engine;
+mod host;
+mod policy;
+mod session;
+
+use std::sync::Arc;
+
+use anyhow::{Context, Result};
+use crownos_tailnet::LocalApi;
+use tracing_subscriber::EnvFilter;
+
+use crate::config::RemoteDesktop;
+use crate::host::Host;
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    tracing_subscriber::fmt()
+        .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()))
+        .init();
+    let config: RemoteDesktop = crownos_config::load(RemoteDesktop::SECTION);
+    if !config.enabled {
+        tracing::info!(
+            "remote desktop is off; set `enabled: true` in ~/.config/crownos/{}.ron",
+            RemoteDesktop::SECTION
+        );
+        return Ok(());
+    }
+    let api = LocalApi::default();
+    let snapshot = tokio::task::spawn_blocking({
+        let api = api.clone();
+        move || api.snapshot()
+    })
+    .await
+    .context("reading the tailnet")??;
+    let host = Arc::new(Host::new(api, &config, snapshot));
+    tokio::select! {
+        served = host::serve(host) => served,
+        _ = tokio::signal::ctrl_c() => Ok(()),
+    }
+}

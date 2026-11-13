@@ -1,0 +1,21 @@
+[package]
+name = "crownos-remote-rendezvous"
+description = "The control conversation two CrownOS machines hold before one shares its desktop with the other"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+default = []
+tokio = ["dep:tokio"]
+
+[dependencies]
+postcard = { workspace = true }
+serde = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["io-util"], optional = true }
+
+[lints]
+workspace = true

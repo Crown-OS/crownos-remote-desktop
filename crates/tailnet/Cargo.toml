@@ -1,0 +1,16 @@
+[package]
+name = "crownos-tailnet"
+description = "This machine's tailnet as tailscaled reports it: peers, addresses and who is behind a connection"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+
+[lints]
+workspace = true

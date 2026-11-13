@@ -1,0 +1,61 @@
+# Security
+
+## Who is calling
+
+Every connection to `crownos-remoted` arrives on a tailnet address, over WireGuard, from a node
+the coordination server admitted. Before reading a byte the daemon asks tailscaled `whois` for
+the source address and gets the node's stable id, its MagicDNS name, and the account that owns
+it. A source tailscaled does not know is dropped. The listener binds the tailnet addresses only,
+never a LAN or wildcard address.
+
+WhoIs is identity, not permission. What the identity is worth is the policy's call.
+
+## Who gets in
+
+`~/.config/crownos/remote_desktop.ron`:
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `enabled` | `false` | Nothing listens until this is true |
+| `allow_same_user` | `true` | Nodes signed in with this machine's own tailnet account may ask |
+| `allowed_nodes` | `[]` | Stable node ids of other people's machines that may ask |
+| `ask_before_joining` | `true` | A card asks the person at the desk before every session |
+| `answer_timeout_secs` | `60` | An unanswered card declines the guest |
+
+Anyone else is declined with `NotAllowed` before any media is negotiated. Tailscale ACLs can
+additionally close the port to everyone but chosen users.
+
+## Consent
+
+The card names the account and the machine asking and what they ask for. The interim prompt is a
+crownotify card; any process of the same user can press its buttons over crownotify's IPC. The
+portal-backed prompt that the agent-access work adds to `xdg-desktop-portal-crownos` is the
+intended replacement, so that only the compositor's own UI can answer.
+
+## What a guest can do
+
+- Own workspace: act within one virtual output. Keyboard focus follows the guest's own seat once
+  participant seats exist; until then seat-0 is shared.
+- Shared screen: everything the host can do with pointer and keyboard. The host must be told this
+  plainly, and the card says so.
+- Seamless: the same, entered at an edge, with the host's shortcuts still the host's.
+- Never: unlock a locked session. Planned, not built: a session lock ends the guest's input and the
+  capture, and a request that arrives while locked is declined with `Locked`.
+
+## Transport
+
+Rendezvous and media both travel inside the tailnet. llts additionally seals every datagram with
+its own session keys from a Noise handshake, so a media packet is authenticated twice. Planned:
+the media source address must match the rendezvous peer, and a datagram from anywhere else is
+dropped before decryption.
+
+Interim: the host finds the guest among crownlink's paired computers by the display name the
+guest sent, not by the identity tailscaled attributed. An admitted caller could name another
+paired computer. Key-based trust (plan item 1) replaces the lookup.
+
+## Private data
+
+Status and WhoIs documents carry login names, device names and the tailnet domain. Login and
+display names stay in the process and are shown only to the local user; node names are logged at
+`info` when a guest asks to join, since the host's own log is the host's. Test fixtures are
+invented.

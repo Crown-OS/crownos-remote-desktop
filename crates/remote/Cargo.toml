@@ -1,0 +1,23 @@
+[package]
+name = "crownos-remote"
+description = "Finds CrownOS machines on the tailnet and joins their desktops"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "crownos-remote"
+path = "src/main.rs"
+
+[dependencies]
+crownos-tailnet = { workspace = true }
+crownos-remote-rendezvous = { workspace = true, features = ["tokio"] }
+
+anyhow = { workspace = true }
+clap = { workspace = true }
+tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "signal", "time"] }
+
+[lints]
+workspace = true

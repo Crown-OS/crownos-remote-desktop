@@ -1,0 +1,31 @@
+[package]
+name = "crownos-remoted"
+description = "Shares this CrownOS desktop with other CrownOS machines on the tailnet"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "crownos-remoted"
+path = "src/main.rs"
+
+[dependencies]
+crownos-tailnet = { workspace = true }
+crownos-remote-rendezvous = { workspace = true, features = ["tokio"] }
+crownos-ipc = { workspace = true, features = ["tokio"] }
+crownos-config = { workspace = true }
+crownotify = { workspace = true }
+crownlink-linux = { workspace = true }
+
+anyhow = { workspace = true }
+getrandom = { workspace = true }
+serde = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+
+[lints]
+workspace = true

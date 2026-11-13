@@ -1,0 +1,21 @@
+//! The rendezvous: what a guest and a host say to each other over the tailnet before any pixel
+//! moves. Both greet with a [`Hello`], the guest sends a [`Request`], the host answers with a
+//! [`Decision`]; after that the connection only carries a [`Message::Resize`] or a
+//! [`Message::Leave`]. Media never travels here; it goes through llts on the port each side
+//! announced.
+//!
+//! Frames are a little-endian `u32` length followed by a postcard body, capped at
+//! [`wire::MAX_FRAME_LEN`].
+
+mod error;
+mod message;
+pub mod wire;
+
+#[cfg(feature = "tokio")]
+pub mod framed;
+
+pub use error::WireError;
+pub use message::{
+    Capabilities, Codec, DEFAULT_PORT, Decision, DeclineReason, DeviceKey, Edge, Hello,
+    MAX_NAME_LEN, Message, Mode, PROTOCOL_VERSION, ProtocolVersion, Request, SessionId, Viewport,
+};

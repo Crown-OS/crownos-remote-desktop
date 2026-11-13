@@ -1,0 +1,109 @@
+use std::net::SocketAddr;
+use std::time::Duration;
+
+use anyhow::{Context, Result, bail};
+use crownos_remote_rendezvous::framed::{receive, send};
+use crownos_remote_rendezvous::{
+    Capabilities, Decision, DeclineReason, Edge, Hello, Message, Mode, PROTOCOL_VERSION, Request,
+    Viewport, WireError,
+};
+use tokio::net::TcpStream;
+
+use crate::peers::snapshot;
+use crate::util::hex::hex;
+use crate::util::viewport::scale_120;
+
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(90);
+const MILLIHERTZ_PER_HERTZ: u32 = 1_000;
+/// The media port is announced once the guest side drives a decoder.
+const MEDIA_PORT_UNSET: u16 = 0;
+
+#[derive(Debug)]
+pub(crate) struct Options {
+    pub(crate) peer: String,
+    pub(crate) port: u16,
+    pub(crate) mode: Mode,
+    pub(crate) edge: Option<Edge>,
+    pub(crate) size: (u16, u16),
+    pub(crate) refresh: u32,
+    pub(crate) scale: f32,
+}
+
+pub(crate) async fn run(options: Options) -> Result<()> {
+    if options.mode == Mode::Seamless && options.edge.is_none() {
+        bail!("seamless mode needs --edge");
+    }
+    let snapshot = snapshot().await?;
+    let host = snapshot
+        .peer_called(&options.peer)
+        .with_context(|| format!("no machine called {} on the tailnet", options.peer))?;
+    let address = host
+        .address()
+        .context("the machine has no tailnet address")?;
+    let target = SocketAddr::new(address, options.port);
+    let mut stream = tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(target))
+        .await
+        .with_context(|| format!("{} did not answer at {target}", host.name))??;
+    let hello = Hello {
+        version: PROTOCOL_VERSION,
+        display_name: snapshot.this.name.clone(),
+        device_key: None,
+        media_port: MEDIA_PORT_UNSET,
+        capabilities: Capabilities::default(),
+    };
+    send(&mut stream, &Message::Hello(hello)).await?;
+    let Message::Hello(theirs) = receive(&mut stream).await? else {
+        bail!("{} did not greet back", host.name);
+    };
+    let viewport = Viewport {
+        width: options.size.0,
+        height: options.size.1,
+        refresh_mhz: options.refresh.saturating_mul(MILLIHERTZ_PER_HERTZ),
+        scale_120: scale_120(options.scale),
+    };
+    let request = Request {
+        mode: options.mode,
+        viewport,
+        edge: options.edge,
+    };
+    send(&mut stream, &Message::Request(request)).await?;
+    println!("asking {} ({}) ...", theirs.display_name, host.dns_name);
+    let answer = tokio::time::timeout(ANSWER_TIMEOUT, receive(&mut stream))
+        .await
+        .context("the host never answered")??;
+    match answer {
+        Message::Decision(Decision::Accepted { session, mode, .. }) => {
+            println!("joined in {mode:?} mode, session {}", hex(&session.0));
+            println!("press Ctrl-C to leave");
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {}
+                ended = receive(&mut stream) => report_end(ended),
+            }
+            send(&mut stream, &Message::Leave).await?;
+            Ok(())
+        }
+        Message::Decision(Decision::Declined(reason)) => bail!("{}", explain(reason)),
+        other => bail!("unexpected answer {other:?}"),
+    }
+}
+
+fn report_end(ended: Result<Message, WireError>) {
+    match ended {
+        Ok(Message::Leave) | Err(WireError::Closed) => println!("the host ended the session"),
+        Ok(other) => println!("the host sent {other:?}"),
+        Err(error) => println!("the connection failed: {error}"),
+    }
+}
+
+const fn explain(reason: DeclineReason) -> &'static str {
+    match reason {
+        DeclineReason::NotAllowed => "the host does not allow this machine or account",
+        DeclineReason::UserDeclined => "the host declined",
+        DeclineReason::NoAnswer => "nobody answered at the host",
+        DeclineReason::Busy => "the host cannot start a session right now",
+        DeclineReason::UnsupportedMode => "the host does not offer that mode",
+        DeclineReason::VersionMismatch => "the host speaks another protocol version",
+        DeclineReason::Locked => "the host's screen is locked",
+    }
+}
