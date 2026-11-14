@@ -10,6 +10,7 @@ mod config;
 mod consent;
 mod engine;
 mod host;
+mod lock;
 mod policy;
 mod session;
 mod util;
@@ -23,6 +24,7 @@ use tracing_subscriber::EnvFilter;
 
 use crate::config::RemoteDesktop;
 use crate::host::Host;
+use crate::lock::ScreenLock;
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -44,7 +46,18 @@ async fn main() -> Result<()> {
     })
     .await
     .context("reading the tailnet")??;
-    let host = Arc::new(Host::new(api, &config, snapshot));
+    let lock = match ScreenLock::watch().await {
+        Ok(Some(lock)) => Some(lock),
+        Ok(None) => {
+            tracing::warn!("no graphical session to follow; guests join without a lock check");
+            None
+        }
+        Err(error) => {
+            tracing::warn!(%error, "logind is not reachable; guests join without a lock check");
+            None
+        }
+    };
+    let host = Arc::new(Host::new(api, &config, snapshot, lock));
     let mut terminate = signal(SignalKind::terminate()).context("listening for SIGTERM")?;
     tokio::select! {
         served = host::serve(host) => served,

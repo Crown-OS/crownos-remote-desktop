@@ -20,6 +20,7 @@ crownotify = { workspace = true }
 crownlink-linux = { workspace = true }
 
 anyhow = { workspace = true }
+futures-util = { workspace = true }
 getrandom = { workspace = true }
 rustix = { workspace = true, features = ["process"] }
 serde = { workspace = true }
@@ -27,6 +28,7 @@ thiserror = { workspace = true }
 tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "process", "signal", "sync", "time"] }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
+zbus = { workspace = true }
 
 [lints]
 workspace = true

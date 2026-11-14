@@ -19,6 +19,7 @@ use crate::app::{self, DesktopEntry, RunningApp};
 use crate::config::RemoteDesktop;
 use crate::consent::{self, Answer};
 use crate::engine::{Engine, EngineError, Running, TitleWatch, Trusted};
+use crate::lock::ScreenLock;
 use crate::policy::{Policy, Verdict};
 use crate::session::{Seat, Session, Sessions};
 
@@ -39,10 +40,16 @@ pub(crate) struct Host {
     hello: Hello,
     engine: Engine,
     sessions: Mutex<Sessions>,
+    lock: Option<ScreenLock>,
 }
 
 impl Host {
-    pub(crate) fn new(api: LocalApi, config: &RemoteDesktop, snapshot: Snapshot) -> Self {
+    pub(crate) fn new(
+        api: LocalApi,
+        config: &RemoteDesktop,
+        snapshot: Snapshot,
+        lock: Option<ScreenLock>,
+    ) -> Self {
         let mut modes = vec![
             Mode::OwnWorkspace,
             Mode::SharedScreen,
@@ -72,6 +79,22 @@ impl Host {
             hello,
             engine: Engine,
             sessions: Mutex::new(Sessions::default()),
+            lock,
+        }
+    }
+
+    async fn is_locked(&self) -> bool {
+        match &self.lock {
+            Some(lock) => lock.is_locked().await,
+            None => false,
+        }
+    }
+
+    /// Resolves once the screen is locked; never without a lock to follow.
+    async fn locked(&self) {
+        match &self.lock {
+            Some(lock) => lock.locked().await,
+            None => std::future::pending().await,
         }
     }
 
@@ -263,8 +286,12 @@ async fn run_conversation(
 
 /// Who is calling, as tailscaled vouches for the source address.
 async fn release(host: &Host, trusted: Trusted) {
-    if let Err(error) = host.engine.release(trusted).await {
-        tracing::warn!(%error, "the guest keeps the features of its session in crownlink");
+    match host.engine.release(trusted).await {
+        Ok(()) => {}
+        Err(error) if trusted.introduced() => {
+            tracing::debug!(%error, "the guest was already forgotten");
+        }
+        Err(error) => tracing::warn!(%error, "the guest keeps only its session's feature"),
     }
 }
 
@@ -310,6 +337,9 @@ async fn decide(
     request: &Request,
     entry: Option<&DesktopEntry>,
 ) -> Option<DeclineReason> {
+    if host.is_locked().await {
+        return Some(DeclineReason::Locked);
+    }
     match host.policy.judge(guest, host.this.user) {
         Verdict::Refuse(reason) => return Some(reason),
         Verdict::Admit => {}
@@ -334,17 +364,24 @@ async fn decide(
             }
         }
     }
-    None
+    host.is_locked().await.then_some(DeclineReason::Locked)
 }
 
-/// Stays with the guest until they leave or the connection drops.
+/// Stays with the guest until they leave, the connection drops or the screen locks.
 async fn attend(
     host: &Host,
     stream: &mut TcpStream,
     running: Option<Running>,
 ) -> Result<(), ConversationError> {
     loop {
-        match receive(stream).await {
+        let received = tokio::select! {
+            received = receive(stream) => received,
+            () = host.locked() => {
+                tracing::info!("the screen locked; ending the session");
+                return Ok(send(stream, &Message::Leave).await?);
+            }
+        };
+        match received {
             Ok(Message::Leave) | Err(WireError::Closed) => return Ok(()),
             Ok(Message::Resize(viewport)) => {
                 if let Some(running) = running
@@ -434,6 +471,10 @@ async fn attend_window(
     let window_closed = tokio::select! {
         left = guest => Err(left),
         closed = window => Ok(closed),
+        () = host.locked() => {
+            tracing::info!("the screen locked; ending the session");
+            Ok(Ok(()))
+        }
     };
     app.stop().await;
     match window_closed {

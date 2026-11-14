@@ -47,8 +47,12 @@ intended replacement, so that only the compositor's own UI can answer.
   shows the name of the app. The app runs as the host user and can read the host user's files.
   Thus, if you let a guest run a file manager or a terminal, you give the guest these files.
   This mode is off until you set `allow_remote_apps`.
-- Never: unlock a locked session. Planned, not built: a session lock ends the guest's input and the
-  capture, and a request that arrives while locked is declined with `Locked`.
+- Never: unlock a locked session. remoted reads logind's `LockedHint` for the user's graphical
+  session, which crownpositor sets while its lock screen is up. A request is declined with
+  `Locked` when the screen is locked before the policy runs or after the user answers. A lock
+  during a session ends it: the host sends `Leave`, stops the feature and stops a window
+  session's app. A hint that cannot be read counts as locked. Without logind or a graphical
+  session, remoted logs a warning and admits guests without this check.
 
 ## Transport
 

@@ -51,6 +51,10 @@
   set turned features on again. `trust_computer` now lists the device immediately. Tested on a
   nested crownpositor: during a window session, both daemons stored only Monitor for the peer.
   Not tested: the restore for a peer that was paired before.
+- Session lock: remoted follows logind's `LockedHint` for the user's graphical session. It
+  declines with `Locked` before the policy and after the answer, and a lock ends a running
+  session. Tested: an unlocked screen admits the guest. Not tested: a real lock, since that locks
+  the session of the person at this machine.
 
 ## Next, in order
 
@@ -63,8 +67,7 @@
 3. **Participant seat** (shared with the agent cursor, crownpositor issue #10): one seat per
    guest, Figma-style cursor with the account's display name, focus confined to the guest's
    workspace. Mark the guest workspace as a card in SpaceControl.
-4. **Consent through the portal** instead of a crownotify card; session-lock handling
-   (decline with `Locked`, end on lock).
+4. **Consent through the portal** instead of a crownotify card.
 5. **Tailnet-aware bitrate.** Read the route per peer; start relayed sessions lower; show the
    route in the bar indicator. Bench llts at 50 to 150 ms RTT with jitter and tune the
    retransmit horizon.

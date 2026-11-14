@@ -62,6 +62,12 @@ pub(crate) struct Trusted {
     paired_with: Option<FeatureSet>,
 }
 
+impl Trusted {
+    pub(crate) const fn introduced(&self) -> bool {
+        self.paired_with.is_none()
+    }
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct Engine;
 
