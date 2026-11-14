@@ -4,12 +4,13 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 use crownos_remote_rendezvous::framed::{receive, send};
 use crownos_remote_rendezvous::{
-    Capabilities, Decision, DeclineReason, Edge, Hello, Message, Mode, PROTOCOL_VERSION, Request,
-    Viewport, WireError,
+    Capabilities, Decision, DeclineReason, DeviceKey, Edge, Hello, Message, Mode, PROTOCOL_VERSION,
+    Request, Viewport, WireError,
 };
 use tokio::net::TcpStream;
 
 use crate::peers::snapshot;
+use crate::util::crownlink;
 use crate::util::hex::hex;
 use crate::util::viewport::scale_120;
 
@@ -45,11 +46,12 @@ pub(crate) async fn run(options: Options) -> Result<()> {
     let mut stream = tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(target))
         .await
         .with_context(|| format!("{} did not answer at {target}", host.name))??;
+    let identity = crownlink::identity().await;
     let hello = Hello {
         version: PROTOCOL_VERSION,
         display_name: snapshot.this.name.clone(),
-        device_key: None,
-        media_port: MEDIA_PORT_UNSET,
+        device_key: identity.map(|identity| DeviceKey(identity.id.0)),
+        media_port: identity.map_or(MEDIA_PORT_UNSET, |identity| identity.llts_port),
         capabilities: Capabilities::default(),
     };
     send(&mut stream, &Message::Hello(hello)).await?;
@@ -73,14 +75,39 @@ pub(crate) async fn run(options: Options) -> Result<()> {
         .await
         .context("the host never answered")??;
     match answer {
-        Message::Decision(Decision::Accepted { session, mode, .. }) => {
+        Message::Decision(Decision::Accepted {
+            session,
+            mode,
+            media_port,
+        }) => {
             println!("joined in {mode:?} mode, session {}", hex(&session.0));
+            let trusted = match theirs.device_key {
+                Some(key) => {
+                    let media = SocketAddr::new(address, media_port);
+                    match crownlink::trust(key, &theirs.display_name, media).await {
+                        Ok(device) => Some(device),
+                        Err(error) => {
+                            println!("no picture: {error:#}");
+                            None
+                        }
+                    }
+                }
+                None => {
+                    println!("no picture: the host has no crownlink identity");
+                    None
+                }
+            };
             println!("press Ctrl-C to leave");
             tokio::select! {
                 _ = tokio::signal::ctrl_c() => {}
                 ended = receive(&mut stream) => report_end(ended),
             }
             send(&mut stream, &Message::Leave).await?;
+            if let Some(device) = trusted
+                && let Err(error) = crownlink::untrust(device).await
+            {
+                println!("{error:#}");
+            }
             Ok(())
         }
         Message::Decision(Decision::Declined(reason)) => bail!("{}", explain(reason)),

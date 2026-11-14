@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 use crownos_remote_rendezvous::framed::{receive, send};
 use crownos_remote_rendezvous::{
-    Capabilities, Decision, DeclineReason, Hello, Message, Mode, PROTOCOL_VERSION, Request,
-    WireError,
+    Capabilities, Decision, DeclineReason, DeviceKey, Hello, Message, Mode, PROTOCOL_VERSION,
+    Request, WireError,
 };
 use crownos_tailnet::{LocalApi, Peer, PeerIdentity, Snapshot, TailnetError};
 use tokio::net::{TcpListener, TcpStream};
@@ -67,6 +67,19 @@ impl Host {
             .lock()
             .map(|sessions| sessions.len())
             .unwrap_or(0)
+    }
+
+    /// The greeting with crownlink's identity in it, when crownlink is up.
+    async fn hello(&self) -> Hello {
+        let mut hello = self.hello.clone();
+        match self.engine.identity().await {
+            Ok(identity) => {
+                hello.device_key = Some(DeviceKey(identity.id.0));
+                hello.media_port = identity.llts_port;
+            }
+            Err(error) => tracing::debug!(%error, "greeting without an llts identity"),
+        }
+        hello
     }
 }
 
@@ -131,7 +144,8 @@ async fn run_conversation(
         Message::Hello(hello) => hello,
         other => return Err(ConversationError::OutOfOrder(name_of(&other), "Hello")),
     };
-    send(stream, &Message::Hello(host.hello.clone())).await?;
+    let ours = host.hello().await;
+    send(stream, &Message::Hello(ours.clone())).await?;
     if !hello.is_acceptable() {
         let declined = Decision::Declined(DeclineReason::VersionMismatch);
         return Ok(send(stream, &Message::Decision(declined)).await?);
@@ -153,15 +167,33 @@ async fn run_conversation(
         viewport: request.viewport,
         started: Instant::now(),
     };
-    let running = match host.engine.start(&session).await {
-        Ok(running) => running,
+    let media = SocketAddr::new(remote.ip(), hello.media_port);
+    let trusted = host
+        .engine
+        .trust(hello.device_key, &session.guest_name, media)
+        .await;
+    let started = match trusted {
+        Ok(device) => host
+            .engine
+            .start(&session, device)
+            .await
+            .map(|running| (device, running)),
+        Err(error) => Err(error),
+    };
+    let (device, running) = match started {
+        Ok(started) => started,
         Err(error) => {
             tracing::warn!(%error, "turning the guest away");
             let busy = Decision::Declined(DeclineReason::Busy);
             return Ok(send(stream, &Message::Decision(busy)).await?);
         }
     };
-    send(stream, &Message::Decision(decision)).await?;
+    let accepted = Decision::Accepted {
+        session: id,
+        mode: request.mode,
+        media_port: ours.media_port,
+    };
+    send(stream, &Message::Decision(accepted)).await?;
     if let Ok(mut sessions) = host.sessions.lock() {
         sessions.insert(session.clone());
     }
@@ -172,6 +204,9 @@ async fn run_conversation(
     }
     if let Err(error) = host.engine.stop(running).await {
         tracing::warn!(%error, "the session's feature did not stop");
+    }
+    if let Err(error) = host.engine.untrust(device).await {
+        tracing::warn!(%error, "the guest stays trusted in crownlink");
     }
     tracing::info!(session = ?id, lasted = ?session.started.elapsed(), "session ended");
     outcome

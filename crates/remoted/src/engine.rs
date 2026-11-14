@@ -2,36 +2,34 @@
 //!
 //! crownlink already turns a paired computer into an extra monitor (a virtual output the peer's
 //! input lands on), mirrors this screen to it, or shares one cursor across both machines over
-//! llts with GPU capture and encoding. A guest is such a computer, so a session is one of those
-//! features started for it; what the engine lacks is a way to trust a peer by key and address
-//! instead of nearby pairing, which `docs/plan.md` tracks as the crownlink change this repo needs.
-//!
-//! Until that lands the guest is found among crownlink's paired computers by the name it
-//! introduced itself with, which is the guest's claim and not tailscaled's. Key-based trust
-//! replaces the lookup; it must not outlive the interim.
+//! llts with GPU capture and encoding. A guest is such a computer: the rendezvous introduces it
+//! by its llts key and tailnet address, crownlink trusts and dials it, and a session is one of
+//! those features started for it.
 //!
 //! Seamless mode is armed on the guest, whose cursor leaves its own desktop, so it is not started
 //! here.
 
-use crownlink_linux::ipc::proto::crownlink::{devices, start_mirror, start_monitor, stop};
-use crownlink_linux::ipc::proto::{
-    DeviceClass, DeviceId, DeviceInfo, Direction, Edge, Feature, MirrorOptions, MonitorOptions,
-    VideoLimits,
+use std::net::SocketAddr;
+
+use crownlink_linux::ipc::proto::crownlink::{
+    forget, local_identity, start_mirror, start_monitor, stop, trust_computer,
 };
-use crownos_ipc::adapter::tokio::AsyncClient;
-use crownos_remote_rendezvous::{Mode, Viewport};
+use crownlink_linux::ipc::proto::{
+    DeviceId, Direction, Edge, Feature, LocalIdentity, MirrorOptions, MonitorOptions, VideoLimits,
+};
+use crownos_remote_rendezvous::{DeviceKey, Mode, Viewport};
 
 use crate::session::Session;
+use crate::util::ipc::crownlink_client;
 
-const SERVICE: &str = "crownlink";
 const MILLIHERTZ_PER_HERTZ: u32 = 1_000;
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum EngineError {
     #[error("crownlink is not running: {0}")]
     Ipc(#[from] crownos_ipc::Error),
-    #[error("{0} is not a paired computer in crownlink yet")]
-    GuestNotPaired(String),
+    #[error("the guest offered no llts key")]
+    NoDeviceKey,
     #[error("seamless mode is armed by the guest, not the host")]
     GuestDriven,
 }
@@ -47,11 +45,41 @@ pub(crate) struct Running {
 pub(crate) struct Engine;
 
 impl Engine {
-    pub(crate) async fn start(&self, session: &Session) -> Result<Running, EngineError> {
-        let mut link = AsyncClient::connect(SERVICE)?;
-        let paired = link.call::<devices>(&devices {}, Vec::new()).await?;
-        let device = paired_computer(&paired, &session.guest_name)
-            .ok_or_else(|| EngineError::GuestNotPaired(session.guest_name.clone()))?;
+    /// This machine's llts identity, which the rendezvous hands to guests.
+    pub(crate) async fn identity(&self) -> Result<LocalIdentity, EngineError> {
+        let mut link = crownlink_client()?;
+        Ok(link
+            .call::<local_identity>(&local_identity {}, Vec::new())
+            .await?)
+    }
+
+    /// Trusts the peer behind `key` at `address` and returns the id crownlink knows it by.
+    pub(crate) async fn trust(
+        &self,
+        key: Option<DeviceKey>,
+        name: &str,
+        address: SocketAddr,
+    ) -> Result<DeviceId, EngineError> {
+        let key = key.ok_or(EngineError::NoDeviceKey)?;
+        let mut link = crownlink_client()?;
+        Ok(link
+            .call::<trust_computer>(
+                &trust_computer {
+                    key: key.0,
+                    name: name.to_owned(),
+                    address: address.to_string(),
+                },
+                Vec::new(),
+            )
+            .await?)
+    }
+
+    pub(crate) async fn start(
+        &self,
+        session: &Session,
+        device: DeviceId,
+    ) -> Result<Running, EngineError> {
+        let mut link = crownlink_client()?;
         let limits = limits_for(session.viewport);
         let feature = match session.mode {
             Mode::OwnWorkspace => {
@@ -91,7 +119,7 @@ impl Engine {
     }
 
     pub(crate) async fn stop(&self, running: Running) -> Result<(), EngineError> {
-        let mut link = AsyncClient::connect(SERVICE)?;
+        let mut link = crownlink_client()?;
         link.call::<stop>(
             &stop {
                 id: running.device,
@@ -102,15 +130,14 @@ impl Engine {
         .await?;
         Ok(())
     }
-}
 
-fn paired_computer(devices: &[DeviceInfo], name: &str) -> Option<DeviceId> {
-    devices
-        .iter()
-        .find(|device| {
-            device.trusted && device.class == DeviceClass::Computer && device.name == name
-        })
-        .map(|device| device.id)
+    /// Forgets a guest once its session ended, so trust lasts exactly one session.
+    pub(crate) async fn untrust(&self, device: DeviceId) -> Result<(), EngineError> {
+        let mut link = crownlink_client()?;
+        link.call::<forget>(&forget { id: device }, Vec::new())
+            .await?;
+        Ok(())
+    }
 }
 
 fn limits_for(viewport: Viewport) -> VideoLimits {

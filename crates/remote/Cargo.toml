@@ -14,6 +14,8 @@ path = "src/main.rs"
 [dependencies]
 crownos-tailnet = { workspace = true }
 crownos-remote-rendezvous = { workspace = true, features = ["tokio"] }
+crownos-ipc = { workspace = true, features = ["tokio"] }
+crownlink-linux = { workspace = true }
 
 anyhow = { workspace = true }
 clap = { workspace = true }

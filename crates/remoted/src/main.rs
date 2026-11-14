@@ -11,6 +11,7 @@ mod engine;
 mod host;
 mod policy;
 mod session;
+mod util;
 
 use std::sync::Arc;
 
