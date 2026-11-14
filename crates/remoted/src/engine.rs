@@ -11,8 +11,10 @@
 
 use std::net::SocketAddr;
 
+use std::time::Duration;
+
 use crownlink_linux::ipc::proto::crownlink::{
-    forget, local_identity, start_mirror, start_monitor, stop, trust_computer,
+    devices, forget, local_identity, start_mirror, start_monitor, stop, trust_computer,
 };
 use crownlink_linux::ipc::proto::{
     DeviceId, Direction, Edge, Feature, LocalIdentity, MirrorOptions, MonitorOptions, VideoLimits,
@@ -32,7 +34,14 @@ pub(crate) enum EngineError {
     NoDeviceKey,
     #[error("seamless mode is armed by the guest, not the host")]
     GuestDriven,
+    #[error("the guest's media engine did not connect in time")]
+    NotConnected,
 }
+
+/// A tailnet handshake across a relay takes a few round trips; a guest that is not up by then
+/// is not coming.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const CONNECT_POLL: Duration = Duration::from_millis(250);
 
 /// What was started for a guest, so it can be stopped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,6 +81,22 @@ impl Engine {
                 Vec::new(),
             )
             .await?)
+    }
+
+    /// Waits for crownlink's llts session with `device` to come up, which the trust started.
+    pub(crate) async fn wait_connected(&self, device: DeviceId) -> Result<(), EngineError> {
+        let mut link = crownlink_client()?;
+        let deadline = tokio::time::Instant::now() + CONNECT_TIMEOUT;
+        loop {
+            let known = link.call::<devices>(&devices {}, Vec::new()).await?;
+            if known.iter().any(|info| info.id == device && info.connected) {
+                return Ok(());
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return Err(EngineError::NotConnected);
+            }
+            tokio::time::sleep(CONNECT_POLL).await;
+        }
     }
 
     pub(crate) async fn start(

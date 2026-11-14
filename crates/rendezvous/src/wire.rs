@@ -120,6 +120,7 @@ mod tests {
                 media_port: 4001,
             }),
             Message::Decision(Decision::Declined(DeclineReason::Locked)),
+            Message::Ready,
             Message::Resize(viewport),
             Message::Leave,
         ]

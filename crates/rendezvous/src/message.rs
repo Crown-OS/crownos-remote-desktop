@@ -121,6 +121,9 @@ pub enum Message {
     Hello(Hello),
     Request(Request),
     Decision(Decision),
+    /// The guest trusts the host in its media engine and is listening on its
+    /// media port; the host may now trust it back and start the picture.
+    Ready,
     /// The guest's window changed size; the host resizes the workspace.
     Resize(Viewport),
     Leave,

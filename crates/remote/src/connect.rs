@@ -97,6 +97,7 @@ pub(crate) async fn run(options: Options) -> Result<()> {
                     None
                 }
             };
+            send(&mut stream, &Message::Ready).await?;
             println!("press Ctrl-C to leave");
             tokio::select! {
                 _ = tokio::signal::ctrl_c() => {}

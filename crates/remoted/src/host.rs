@@ -167,33 +167,41 @@ async fn run_conversation(
         viewport: request.viewport,
         started: Instant::now(),
     };
-    let media = SocketAddr::new(remote.ip(), hello.media_port);
-    let trusted = host
-        .engine
-        .trust(hello.device_key, &session.guest_name, media)
-        .await;
-    let started = match trusted {
-        Ok(device) => host
-            .engine
-            .start(&session, device)
-            .await
-            .map(|running| (device, running)),
-        Err(error) => Err(error),
-    };
-    let (device, running) = match started {
-        Ok(started) => started,
-        Err(error) => {
-            tracing::warn!(%error, "turning the guest away");
-            let busy = Decision::Declined(DeclineReason::Busy);
-            return Ok(send(stream, &Message::Decision(busy)).await?);
-        }
-    };
+    if hello.device_key.is_none() || ours.device_key.is_none() {
+        tracing::warn!("no media engine on one side; turning the guest away");
+        let busy = Decision::Declined(DeclineReason::Busy);
+        return Ok(send(stream, &Message::Decision(busy)).await?);
+    }
     let accepted = Decision::Accepted {
         session: id,
         mode: request.mode,
         media_port: ours.media_port,
     };
     send(stream, &Message::Decision(accepted)).await?;
+    match expect(stream).await? {
+        Message::Ready => {}
+        Message::Leave => return Ok(()),
+        other => return Err(ConversationError::OutOfOrder(name_of(&other), "Ready")),
+    }
+    let media = SocketAddr::new(remote.ip(), hello.media_port);
+    let device = host
+        .engine
+        .trust(hello.device_key, &session.guest_name, media)
+        .await?;
+    let running = match host.engine.wait_connected(device).await {
+        Ok(()) => host.engine.start(&session, device).await,
+        Err(error) => Err(error),
+    };
+    let running = match running {
+        Ok(running) => running,
+        Err(error) => {
+            tracing::warn!(%error, "the picture did not start");
+            if let Err(error) = host.engine.untrust(device).await {
+                tracing::debug!(%error, "the guest stays trusted in crownlink");
+            }
+            return Ok(send(stream, &Message::Leave).await?);
+        }
+    };
     if let Ok(mut sessions) = host.sessions.lock() {
         sessions.insert(session.clone());
     }
@@ -206,7 +214,7 @@ async fn run_conversation(
         tracing::warn!(%error, "the session's feature did not stop");
     }
     if let Err(error) = host.engine.untrust(device).await {
-        tracing::warn!(%error, "the guest stays trusted in crownlink");
+        tracing::debug!(%error, "the guest was already forgotten");
     }
     tracing::info!(session = ?id, lasted = ?session.started.elapsed(), "session ended");
     outcome
@@ -298,6 +306,7 @@ const fn name_of(message: &Message) -> &'static str {
         Message::Hello(_) => "Hello",
         Message::Request(_) => "Request",
         Message::Decision(_) => "Decision",
+        Message::Ready => "Ready",
         Message::Resize(_) => "Resize",
         Message::Leave => "Leave",
     }
