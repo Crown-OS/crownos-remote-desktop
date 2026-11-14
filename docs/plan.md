@@ -56,6 +56,11 @@
   session. Tested by setting the hint with `SetLockedHint` on the live session and back: a
   request while locked got `Locked`, and a lock mid-session ended a window session and stopped
   its app. Not tested: crownpositor's own lock screen.
+- Guest seat: `crownos_guest_seat_v1` in crownos-protocols, served by crownpositor (agent cursors
+  and guest seats share `state/driven_seat.rs`) and used by crownlink for Monitor input, with
+  seat-0 as the fallback. Tested on a nested crownpositor: an own-workspace session created the
+  seat `guest-1` for the guest `arch` on its virtual output, and the session end removed it. Not
+  tested live: clicks and keys through the seat, since the nested viewer got no real input.
 - Shutdown: on SIGTERM or Ctrl-C, remoted ends each session as a lock does (Leave, stop the
   feature and the app, forget or restore the guest), and waits up to 5 s. Tested with a window
   session: the app stopped and the guest was forgotten in the host's crownlink.
@@ -68,9 +73,8 @@
 2. **Two machines.** Every run so far was on one machine. Run shared screen with input (not
    exercised yet), seamless, and window mode between two CrownOS machines, one of them across a
    DERP relay.
-3. **Participant seat** (shared with the agent cursor, crownpositor issue #10): one seat per
-   guest, Figma-style cursor with the account's display name, focus confined to the guest's
-   workspace. Mark the guest workspace as a card in SpaceControl.
+3. **Participant seat, the rest:** a named cursor for a guest on shared screen, drawn on the
+   host's output; mark the guest workspace as a card in SpaceControl.
 4. **Consent through the portal** instead of a crownotify card.
 5. **Tailnet-aware bitrate.** Read the route per peer; start relayed sessions lower; show the
    route in the bar indicator. Bench llts at 50 to 150 ms RTT with jitter and tune the

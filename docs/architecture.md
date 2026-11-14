@@ -9,7 +9,7 @@ and tablet link, and is reused unchanged:
 | --- | --- | --- |
 | Capture a workspace or output on the GPU | crownpositor, `crownos_screencast_v1` | dmabuf ring, rendered only on damage, per-frame damage rects, cursor as metadata, `max_fps`, explicit sync |
 | A workspace nobody at the host sees | crownpositor, `crownos_virtual_output_v1` | "a headless remote desktop" is in its description; frame clock driven by the consumer's `request_frame` |
-| Inject a guest's input | crownpositor, `crownos_input_injector_v1` | pointer, keyboard, touch; absolute motion as fractions of the target output |
+| Inject a guest's input | crownpositor, `crownos_guest_seat_v1` (own workspace, window), `crownos_input_injector_v1` (shared screen, seamless) | a seat of the guest's own confined to their output; seat-0 where the guest works on the host's output |
 | Pointer and keyboard crossing an edge | crownpositor, `crownos_input_capture_v1` | the unicursor barrier |
 | Encode without copies | crownlink-linux `media::video` | VA-API, dmabuf import per ring slot, HEVC/H.264/AV1, no B-frames, IDR on request, CBR with a one-frame HRD budget, ROI |
 | Decode and present without copies | crownlink-linux `media::present`, `crownlink-viewer` | VA-API decode to DRM PRIME, `linux-dmabuf` import, `wp_viewporter`, `wp_presentation` |
@@ -95,10 +95,14 @@ guest crownpositor ◀── xdg_toplevel.set_title ── crownlink-viewer ◀�
 - An app that has only one instance can send a new window to an instance that already runs on the
   host. That window opens on the host's screen, not on the guest's output, and the session ends.
 
-A guest's own cursor and keyboard focus are the same mechanism the agent cursor needs
-(crownpositor issue #10): a second seat with its own pointer, drawn in a colour with a name flag,
-confined to the workspace it was given. Until that lands, guest input goes through seat-0 and
-shares the host's pointer, which is what crownlink's phone and tablet features do today.
+A guest who works on an output of their own gets a seat of their own through
+`crownos_guest_seat_v1`: crownlink creates it for the Monitor stream, named after the guest and
+confined to the guest's virtual output. The pointer cannot leave that output, keyboard focus only
+enters windows on it, and the host's pointer and focus stay where they are. crownpositor drives
+guest seats and agent cursors with the same code (`state/driven_seat.rs`). Nothing is drawn for a
+guest seat, because the guest sees their own pointer over the picture. A compositor without the
+protocol gets the guest's input on seat-0, as before. Shared screen still injects into seat-0,
+since the guest works on the host's own output there.
 
 ## Why it is cheap
 

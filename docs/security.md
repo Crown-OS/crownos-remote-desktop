@@ -35,8 +35,11 @@ intended replacement, so that only the compositor's own UI can answer.
 
 ## What a guest can do
 
-- Own workspace: act within one virtual output. Keyboard focus follows the guest's own seat once
-  participant seats exist; until then seat-0 is shared.
+- Own workspace and window: act within one virtual output, through a seat of the guest's own
+  (`crownos_guest_seat_v1`). Its pointer cannot leave the output, its keyboard focus only enters
+  windows on it, and it never fires compositor shortcuts. crownpositor offers the global only to
+  an unsandboxed client whose executable is named `crownlink-linux`. A name is no proof, but every
+  unsandboxed client can already inject into seat-0 through `crownos_input_v1`, which allows more.
 - Shared screen: everything the host can do with pointer and keyboard. The host must be told this
   plainly, and the card says so.
 - Seamless: the same, entered at an edge, with the host's shortcuts still the host's.
@@ -51,7 +54,7 @@ intended replacement, so that only the compositor's own UI can answer.
   session, which crownpositor sets while its lock screen is up. A request is declined with
   `Locked` when the screen is locked before the policy runs or after the user answers. A lock
   during a session ends it: the host sends `Leave`, stops the feature and stops a window
-  session's app. Guest input reaches crownpositor as injected input, which counts as activity,
+  session's app. Guest input counts as activity in crownpositor, on seat-0 and on a guest seat,
   so a guest who works keeps the idle lock away; a view-only guest does not, and the idle lock
   ends a view-only session. A hint that cannot be read counts as locked. Without logind or a graphical
   session, remoted logs a warning and admits guests without this check.
