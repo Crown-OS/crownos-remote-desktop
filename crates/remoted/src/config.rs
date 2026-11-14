@@ -17,5 +17,8 @@ crownos_config::section! {
         pub ask_before_joining as AskBeforeJoining: bool = true,
         /// How long a prompt waits for an answer before the guest is turned away.
         pub answer_timeout_secs as AnswerTimeoutSecs: u32 = 60,
+        /// Guests may run an installed app here and see it as a window of their own. Off by
+        /// default: it starts a program, which is more than showing a screen.
+        pub allow_remote_apps as AllowRemoteApps: bool = false,
     }
 }

@@ -3,11 +3,12 @@
 
 mod connect;
 mod peers;
+mod session;
 mod util;
 
 use anyhow::Result;
 use clap::{Parser, Subcommand, ValueEnum};
-use crownos_remote_rendezvous::{DEFAULT_PORT, Edge, Mode};
+use crownos_remote_rendezvous::{AppId, DEFAULT_PORT, Edge, Mode};
 
 #[derive(Debug, Parser)]
 #[command(name = "crownos-remote", about, version)]
@@ -36,6 +37,9 @@ enum Command {
         /// For seamless mode: the edge of the host's desktop your pointer enters at.
         #[arg(long, value_enum)]
         edge: Option<EdgeArg>,
+        /// For window mode: the desktop entry id of the host's app, such as org.gnome.Nautilus.
+        #[arg(long, value_parser = parse_app)]
+        app: Option<AppId>,
         /// The size to show the host at, as WIDTHxHEIGHT.
         #[arg(long, default_value = "1920x1080", value_parser = util::viewport::parse_size)]
         size: (u16, u16),
@@ -60,6 +64,8 @@ enum ModeArg {
     View,
     /// Your pointer and keyboard cross onto the host at an edge.
     Seamless,
+    /// One app of the host's in a window here, named after the host and the app's title.
+    Window,
 }
 
 impl From<ModeArg> for Mode {
@@ -69,6 +75,7 @@ impl From<ModeArg> for Mode {
             ModeArg::Shared => Self::SharedScreen,
             ModeArg::View => Self::ViewOnly,
             ModeArg::Seamless => Self::Seamless,
+            ModeArg::Window => Self::Window,
         }
     }
 }
@@ -92,6 +99,10 @@ impl From<EdgeArg> for Edge {
     }
 }
 
+fn parse_app(id: &str) -> Result<AppId, String> {
+    AppId::new(id).ok_or_else(|| format!("{id} is not a desktop entry id"))
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
@@ -101,6 +112,7 @@ async fn main() -> Result<()> {
             peer,
             mode,
             edge,
+            app,
             size,
             refresh,
             scale,
@@ -110,6 +122,7 @@ async fn main() -> Result<()> {
                 port: cli.port,
                 mode: mode.into(),
                 edge: edge.map(Edge::from),
+                app,
                 size,
                 refresh,
                 scale,

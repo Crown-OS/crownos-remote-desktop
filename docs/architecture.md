@@ -57,6 +57,43 @@ feature for the mode. The connection closing ends the session and stops the feat
 | Shared screen | The host's output as the host sees it, with the guest's cursor drawn on it. | `Mirror` with remote input | output screencast, injector, participant seat |
 | View only | The same picture, no input. | `Mirror` without remote input | output screencast |
 | Seamless | No picture. The guest's pointer leaves their screen at an edge and arrives on the host's. | `Unicursor`, armed on the guest (`set_unicursor_edge` hands this machine's cursor out) | input capture on the guest, injector on the host |
+| Window | One app of the host's in a window on the guest, titled `{host} {title}`. | `Monitor`, with one app launched onto its output | virtual output, `WORKSPACE=output:NAME` launch target, output title event |
+
+### Window mode
+
+A remote window is an own-workspace session with one app. The host makes a virtual output that
+has the size of the guest's window. The host starts the app with
+`WORKSPACE=output:VIRTUAL-crownlink-<id>`. crownpositor shows the app maximized on that output,
+without a titlebar. The picture uses the same path as the other modes: the screencast gives a
+dmabuf to the encoder, and the guest decodes into a dmabuf that its window shows. The app draws
+one time, on the host. No process copies the pixels.
+
+```
+host crownpositor ── crownos_virtual_output.title ──▶ host crownlink ── MonitorTitleChanged ──▶ crownos-remoted
+                                                                                                    │ Title
+guest crownpositor ◀── xdg_toplevel.set_title ── crownlink-viewer ◀── set_viewer_title ── crownos-remote
+       │ configure                                                                                   ▲
+       └──▶ crownlink-viewer ── WindowSize ──▶ guest crownlink ── ViewerResized ──────────────────────┘
+                                                                         Resize ──▶ host set_monitor_mode
+```
+
+- Title: crownpositor sends the title of the front window on a virtual output to the client that
+  owns the output (`crownos_virtual_output_v1` version 2, event `title`). The viewer asks for a
+  server-side frame, and the guest shows the title as `{host} {title}`. Thus, in floating mode,
+  the user can identify windows of the same app from different machines.
+- Frames: the frame clock of a virtual output moves only when crownlink requests a frame. When
+  no frame is in the encoder, crownlink requests one frame for each frame interval. An output
+  with no change gives no frame, so a window with no change costs one request for each interval.
+- Size: the viewer reports each configure of its window. The guest sends the size when the size
+  is stable for 300 ms, because each mode change makes the host build a new encoder. A floating
+  viewer selects its own size, so the first resize occurs when the user resizes the window.
+- End: the session ends when the app's window closes, or when the first process of the app stops
+  before it shows a window. The host stops the process group of the app before it removes the
+  output. Thus the windows of the app do not move to the host's screen.
+- One session for each guest: crownlink makes one monitor output for each peer, and trusts the
+  peer for one session. The host declines a second request from the same node with `Busy`.
+- An app that has only one instance can send a new window to an instance that already runs on the
+  host. That window opens on the host's screen, not on the guest's output, and the session ends.
 
 A guest's own cursor and keyboard focus are the same mechanism the agent cursor needs
 (crownpositor issue #10): a second seat with its own pointer, drawn in a colour with a name flag,

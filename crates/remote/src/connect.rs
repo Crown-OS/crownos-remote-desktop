@@ -2,15 +2,17 @@ use std::net::SocketAddr;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
+use crownlink_linux::ipc::proto::DeviceId;
 use crownos_remote_rendezvous::framed::{receive, send};
 use crownos_remote_rendezvous::{
-    Capabilities, Decision, DeclineReason, DeviceKey, Edge, Hello, Message, Mode, PROTOCOL_VERSION,
-    Request, Viewport, WireError,
+    AppId, Capabilities, Decision, DeclineReason, DeviceKey, Edge, Hello, Message, Mode,
+    PROTOCOL_VERSION, Request, Viewport,
 };
 use tokio::net::TcpStream;
 
 use crate::peers::snapshot;
-use crate::util::crownlink;
+use crate::session::{self, Attended};
+use crate::util::crownlink::{self, ViewerSizes};
 use crate::util::hex::hex;
 use crate::util::viewport::scale_120;
 
@@ -26,6 +28,7 @@ pub(crate) struct Options {
     pub(crate) port: u16,
     pub(crate) mode: Mode,
     pub(crate) edge: Option<Edge>,
+    pub(crate) app: Option<AppId>,
     pub(crate) size: (u16, u16),
     pub(crate) refresh: u32,
     pub(crate) scale: f32,
@@ -34,6 +37,9 @@ pub(crate) struct Options {
 pub(crate) async fn run(options: Options) -> Result<()> {
     if options.mode == Mode::Seamless && options.edge.is_none() {
         bail!("seamless mode needs --edge");
+    }
+    if options.mode == Mode::Window && options.app.is_none() {
+        bail!("window mode needs --app, a desktop entry id such as org.gnome.Nautilus");
     }
     let snapshot = snapshot().await?;
     let host = snapshot
@@ -68,6 +74,7 @@ pub(crate) async fn run(options: Options) -> Result<()> {
         mode: options.mode,
         viewport,
         edge: options.edge,
+        app: options.app,
     };
     send(&mut stream, &Message::Request(request)).await?;
     println!("asking {} ({}) ...", theirs.display_name, host.dns_name);
@@ -85,7 +92,7 @@ pub(crate) async fn run(options: Options) -> Result<()> {
                 Some(key) => {
                     let media = SocketAddr::new(address, media_port);
                     match crownlink::trust(key, &theirs.display_name, media).await {
-                        Ok((device, introduced)) => introduced.then_some(device),
+                        Ok(trusted) => Some(trusted),
                         Err(error) => {
                             println!("no picture: {error:#}");
                             None
@@ -97,14 +104,36 @@ pub(crate) async fn run(options: Options) -> Result<()> {
                     None
                 }
             };
+            let device = trusted.map(|(device, _)| device);
+            let sizes = match device {
+                Some(device) if matches!(mode, Mode::OwnWorkspace | Mode::Window) => {
+                    ViewerSizes::watch(device)
+                        .await
+                        .inspect_err(|error| println!("the host keeps its first size: {error:#}"))
+                        .ok()
+                }
+                _ => None,
+            };
             send(&mut stream, &Message::Ready).await?;
-            println!("press Ctrl-C to leave");
-            tokio::select! {
-                _ = tokio::signal::ctrl_c() => {}
-                ended = receive(&mut stream) => report_end(ended),
+            let armed = match (device, options.edge) {
+                (Some(device), Some(edge)) if mode == Mode::Seamless => {
+                    arm_seamless(device, edge).await
+                }
+                _ => None,
+            };
+            let attended = Attended {
+                host_name: &theirs.display_name,
+                device,
+                viewport,
+                sizes,
+            };
+            session::attend(&mut stream, attended).await?;
+            if let Some(device) = armed
+                && let Err(error) = crownlink::disarm_seamless(device).await
+            {
+                println!("{error:#}");
             }
-            send(&mut stream, &Message::Leave).await?;
-            if let Some(device) = trusted
+            if let Some((device, true)) = trusted
                 && let Err(error) = crownlink::untrust(device).await
             {
                 println!("{error:#}");
@@ -116,11 +145,24 @@ pub(crate) async fn run(options: Options) -> Result<()> {
     }
 }
 
-fn report_end(ended: Result<Message, WireError>) {
-    match ended {
-        Ok(Message::Leave) | Err(WireError::Closed) => println!("the host ended the session"),
-        Ok(other) => println!("the host sent {other:?}"),
-        Err(error) => println!("the connection failed: {error}"),
+/// The device the edge was armed for, once the host's crownlink is connected.
+async fn arm_seamless(device: DeviceId, edge: Edge) -> Option<DeviceId> {
+    let armed = async {
+        crownlink::wait_connected(device).await?;
+        crownlink::arm_seamless(device, edge).await
+    };
+    match armed.await {
+        Ok(()) => {
+            println!(
+                "move the pointer past the {:?} edge of this screen to cross over",
+                crownlink::leaving_edge(edge)
+            );
+            Some(device)
+        }
+        Err(error) => {
+            println!("no seamless pointer: {error:#}");
+            None
+        }
     }
 }
 
@@ -133,5 +175,6 @@ const fn explain(reason: DeclineReason) -> &'static str {
         DeclineReason::UnsupportedMode => "the host does not offer that mode",
         DeclineReason::VersionMismatch => "the host speaks another protocol version",
         DeclineReason::Locked => "the host's screen is locked",
+        DeclineReason::NoSuchApp => "the host has no such app",
     }
 }

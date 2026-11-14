@@ -113,7 +113,15 @@ mod tests {
                 mode: Mode::Seamless,
                 viewport,
                 edge: Some(Edge::Left),
+                app: None,
             }),
+            Message::Request(Request {
+                mode: Mode::Window,
+                viewport,
+                edge: None,
+                app: AppId::new("org.gnome.Nautilus.desktop"),
+            }),
+            Message::Title("Downloads – Files".to_owned()),
             Message::Decision(Decision::Accepted {
                 session: SessionId([1; 16]),
                 mode: Mode::OwnWorkspace,
@@ -171,7 +179,27 @@ mod tests {
         hello.display_name = "a\u{7}b".to_owned();
         assert!(!hello.is_acceptable());
         hello.display_name = "desk".to_owned();
-        hello.version = ProtocolVersion(2);
+        hello.version = ProtocolVersion(1);
         assert!(!hello.is_acceptable());
+    }
+
+    #[test]
+    fn app_ids_are_desktop_entry_ids_not_commands() {
+        assert_eq!(
+            AppId::new("org.gnome.Nautilus.desktop").map(|id| id.as_str().to_owned()),
+            Some("org.gnome.Nautilus".to_owned())
+        );
+        for command in ["", "rm -rf ~", "../evil", "a..b", "sh;id", "/usr/bin/foot"] {
+            assert_eq!(AppId::new(command), None, "{command}");
+        }
+    }
+
+    #[test]
+    fn titles_are_bounded_and_printable() {
+        assert_eq!(shown_title("a\u{1b}[2Jb"), "a[2Jb");
+        let long = "é".repeat(MAX_TITLE_LEN);
+        let shown = shown_title(&long);
+        assert!(shown.len() <= MAX_TITLE_LEN);
+        assert!(shown.chars().all(|c| c == 'é'));
     }
 }

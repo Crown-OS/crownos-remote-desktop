@@ -21,23 +21,40 @@
 - Capture ring: a GPU layout with auxiliary planes (compressed AMD modifiers) is skipped for
   the next one the compositor offers, which is what made the encoder start here.
 
+- Seamless from the guest: after trust and the llts session, `crownos-remote connect --mode
+  seamless` calls `set_unicursor_edge` on its own crownlink, at the edge opposite to the edge
+  where the pointer enters the host. When the guest leaves, it stops the feature. Not tested: on
+  one machine, the guest's capture and the host's injector are in the same session.
+- Own workspace: the viewer and crownlink's Wayland worker read `WouldBlock` as a broken
+  connection. Now they read it as "no data". The frame clock of the virtual output stopped after
+  the first frame; now crownlink requests a frame for each interval while no frame is in the
+  encoder. Tested with two crownlink daemons here: the output has the guest's size and scale
+  (1280x800 at 1.25 gives a logical output of 1024x640), and the viewer shows live frames.
+- Resize: crownlink `set_monitor_mode` (kept for each peer, applied when the monitor starts, or
+  immediately when it runs) and the `ViewerResized` event. `crownos-remote` sends the stable size
+  as `Resize`. Tested on a nested crownpositor: a maximized viewer changed the host output from
+  900x600 to 3816x2104, and frames continued.
+- Window mode (protocol version 2): `--mode window --app <desktop id>`, `allow_remote_apps`, the
+  `WORKSPACE=output:NAME` launch target, the `crownos_virtual_output` title event, crownlink
+  `set_viewer_title` and `MonitorTitleChanged`, the rendezvous `Title` message, and a server-side
+  frame for the viewer. Tested with the host on a nested crownpositor: the floating viewer showed
+  `arch clock` in its titlebar with a live picture, the title changed from `arch first title` to
+  `arch second title`, and the session ended when the app's window closed. A second request from
+  the same guest got `Busy`, an unknown app got `NoSuchApp`, and with `allow_remote_apps` off the
+  host declined the mode. On SIGTERM, remoted stops the apps it started.
+- Packaging: `crownos-remoted.service` user unit in crownos-iso `packaging/crownos-base`,
+  installed, not enabled.
+
 ## Next, in order
 
-1. **Seamless from the guest.** `crownos-remote connect --mode seamless` must call
-   `set_unicursor_edge` on the guest's own crownlink once the host is trusted, since that call
-   hands this machine's cursor out.
-2. **Own workspace on the guest.** crownlink's Linux side already decodes a `Monitor` stream
-   into the same viewer window as a mirror, and the host's virtual output and encoder started in
-   a live run, but the guest's viewer died with `Wayland connection: Resource temporarily
-   unavailable` before the first frame (a non-blocking read on the viewer's Wayland socket in
-   `crownlink-viewer`). Fix that in crownlink, then size the virtual output from the request's
-   viewport instead of the mirror defaults.
-   **Linux as the monitor's display, further.** The receive side of `Monitor` was built
-   for tablets; the Linux viewer and input forwarding exist for `Mirror`. Add the role so a
-   CrownOS guest shows the host's virtual output in a window (fullscreen or its own workspace)
-   and forwards input, and have `crownos-remote connect` open it.
-3. **Resize.** Forward `Resize` to a `set_mode` on the virtual output so the workspace follows
-   the guest's window.
+1. **Release and pin.** Tag a release so the package workflow publishes it, then pin it in
+   crownos-iso `components.toml` with the asset's sha256. `tailscale` stays optional: the shared
+   package workflow has no `optdepends`.
+2. **Two machines.** Every run so far was on one machine. Run shared screen with input (not
+   exercised yet), seamless, and window mode between two CrownOS machines, one of them across a
+   DERP relay.
+3. **Narrow the guest's crownlink features per mode** (see security.md), so a view-only or window
+   guest cannot ask for a mirror with input.
 4. **Participant seat** (shared with the agent cursor, crownpositor issue #10): one seat per
    guest, Figma-style cursor with the account's display name, focus confined to the guest's
    workspace. Mark the guest workspace as a card in SpaceControl.
@@ -47,11 +64,9 @@
    route in the bar indicator. Bench llts at 50 to 150 ms RTT with jitter and tune the
    retransmit horizon.
 7. **Settings and bar.** A Remote Desktop pane in crownos-settings for the section above and the
-   list of guests; a crownbar indicator with revoke per guest.
-8. **Packaging.** `crownos-remoted.service` user unit in crownos-iso `packaging/`, enabled by the
-   Settings toggle; `tailscale` as an optional dependency; pin the component in
-   `components.toml`.
-9. **Audio and clipboard** over the existing llts streams; file drop through ffsp.
+   list of guests; a crownbar indicator with revoke per guest; the Settings toggle enables the
+   user unit.
+8. **Audio and clipboard** over the existing llts streams; file drop through ffsp.
 
 ## Not planned
 

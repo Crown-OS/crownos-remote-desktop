@@ -209,6 +209,7 @@ dependencies = [
  "crownos-tailnet",
  "crownotify",
  "getrandom",
+ "rustix",
  "serde",
  "thiserror",
  "tokio",

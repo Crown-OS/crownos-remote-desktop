@@ -21,6 +21,7 @@ WhoIs is identity, not permission. What the identity is worth is the policy's ca
 | `allowed_nodes` | `[]` | Stable node ids of other people's machines that may ask |
 | `ask_before_joining` | `true` | A card asks the person at the desk before every session |
 | `answer_timeout_secs` | `60` | An unanswered card declines the guest |
+| `allow_remote_apps` | `false` | Guests may run an installed app here in Window mode |
 
 Anyone else is declined with `NotAllowed` before any media is negotiated. Tailscale ACLs can
 additionally close the port to everyone but chosen users.
@@ -39,6 +40,13 @@ intended replacement, so that only the compositor's own UI can answer.
 - Shared screen: everything the host can do with pointer and keyboard. The host must be told this
   plainly, and the card says so.
 - Seamless: the same, entered at an edge, with the host's shortcuts still the host's.
+- Window: run one installed app and use it. The guest names the app by its desktop entry id.
+  Both sides accept only ids made of `[A-Za-z0-9_-]` parts with dots between them. The host finds
+  the entry in the XDG application directories and splits its `Exec` line without a shell. The
+  host declines terminal apps and entries that are not applications with `NoSuchApp`. The card
+  shows the name of the app. The app runs as the host user and can read the host user's files.
+  Thus, if you let a guest run a file manager or a terminal, you give the guest these files.
+  This mode is off until you set `allow_remote_apps`.
 - Never: unlock a locked session. Planned, not built: a session lock ends the guest's input and the
   capture, and a request that arrives while locked is declined with `Locked`.
 

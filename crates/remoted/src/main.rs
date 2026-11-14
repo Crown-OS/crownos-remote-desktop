@@ -5,6 +5,7 @@
 //! put to the user when the policy says to ask, and then handed to crownlink, which already owns
 //! the GPU capture, the encoder, the transport and the guest's virtual output.
 
+mod app;
 mod config;
 mod consent;
 mod engine;
@@ -17,6 +18,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use crownos_tailnet::LocalApi;
+use tokio::signal::unix::{SignalKind, signal};
 use tracing_subscriber::EnvFilter;
 
 use crate::config::RemoteDesktop;
@@ -43,8 +45,10 @@ async fn main() -> Result<()> {
     .await
     .context("reading the tailnet")??;
     let host = Arc::new(Host::new(api, &config, snapshot));
+    let mut terminate = signal(SignalKind::terminate()).context("listening for SIGTERM")?;
     tokio::select! {
         served = host::serve(host) => served,
         _ = tokio::signal::ctrl_c() => Ok(()),
+        _ = terminate.recv() => Ok(()),
     }
 }

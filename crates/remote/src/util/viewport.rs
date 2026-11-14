@@ -23,6 +23,18 @@ pub(crate) fn scale_120(scale: f32) -> u16 {
     (scale * SCALE_UNIT).round().clamp(60.0, 480.0) as u16
 }
 
+/// A logical extent in pixels at `scale_120`, as the host sizes its output.
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "clamped to u16 first"
+)]
+pub(crate) fn to_pixels(logical: u16, scale_120: u16) -> u16 {
+    (f32::from(logical) * f32::from(scale_120) / SCALE_UNIT)
+        .round()
+        .clamp(1.0, f32::from(u16::MAX)) as u16
+}
+
 #[cfg(test)]
 #[allow(
     clippy::unwrap_used,
@@ -38,6 +50,12 @@ mod tests {
         assert_eq!(parse_size("2560x1440"), Ok((2560, 1440)));
         assert!(parse_size("2560").is_err());
         assert!(parse_size("ax1").is_err());
+    }
+
+    #[test]
+    fn logical_sizes_scale_to_pixels() {
+        assert_eq!(to_pixels(1024, 150), 1280);
+        assert_eq!(to_pixels(800, 120), 800);
     }
 
     #[test]

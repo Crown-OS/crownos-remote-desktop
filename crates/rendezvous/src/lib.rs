@@ -18,6 +18,7 @@ pub mod framed;
 
 pub use error::WireError;
 pub use message::{
-    Capabilities, Codec, DEFAULT_PORT, Decision, DeclineReason, DeviceKey, Edge, Hello,
-    MAX_NAME_LEN, Message, Mode, PROTOCOL_VERSION, ProtocolVersion, Request, SessionId, Viewport,
+    AppId, Capabilities, Codec, DEFAULT_PORT, Decision, DeclineReason, DeviceKey, Edge, Hello,
+    MAX_APP_ID_LEN, MAX_NAME_LEN, MAX_TITLE_LEN, Message, Mode, PROTOCOL_VERSION, ProtocolVersion,
+    Request, SessionId, Viewport, shown_title,
 };

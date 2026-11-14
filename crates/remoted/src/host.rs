@@ -5,25 +5,29 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
+use crownlink_linux::ipc::proto::DeviceId;
 use crownos_remote_rendezvous::framed::{receive, send};
 use crownos_remote_rendezvous::{
     Capabilities, Decision, DeclineReason, DeviceKey, Hello, Message, Mode, PROTOCOL_VERSION,
-    Request, WireError,
+    Request, WireError, shown_title,
 };
 use crownos_tailnet::{LocalApi, Peer, PeerIdentity, Snapshot, TailnetError};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinSet;
 
+use crate::app::{self, DesktopEntry, RunningApp};
 use crate::config::RemoteDesktop;
 use crate::consent::{self, Answer};
-use crate::engine::{Engine, EngineError};
+use crate::engine::{Engine, EngineError, Running, TitleWatch};
 use crate::policy::{Policy, Verdict};
-use crate::session::{Session, Sessions};
+use crate::session::{Seat, Session, Sessions};
 
 /// A guest that has not greeted within this is not a guest.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 /// llts media is negotiated by crownlink, so the port is announced as unset here.
 const MEDIA_PORT_UNSET: u16 = 0;
+/// The compositor names the window in front within a loop iteration of creating the output.
+const OUTPUT_READY_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug)]
 pub(crate) struct Host {
@@ -39,6 +43,15 @@ pub(crate) struct Host {
 
 impl Host {
     pub(crate) fn new(api: LocalApi, config: &RemoteDesktop, snapshot: Snapshot) -> Self {
+        let mut modes = vec![
+            Mode::OwnWorkspace,
+            Mode::SharedScreen,
+            Mode::ViewOnly,
+            Mode::Seamless,
+        ];
+        if config.allow_remote_apps {
+            modes.push(Mode::Window);
+        }
         let hello = Hello {
             version: PROTOCOL_VERSION,
             display_name: snapshot.this.name.clone(),
@@ -47,7 +60,7 @@ impl Host {
             capabilities: Capabilities {
                 decode: Vec::new(),
                 encode: Vec::new(),
-                modes: vec![Mode::OwnWorkspace, Mode::SharedScreen, Mode::ViewOnly],
+                modes,
             },
         };
         Self {
@@ -126,6 +139,10 @@ enum ConversationError {
     Engine(#[from] EngineError),
     #[error("cannot draw a session id: {0}")]
     SessionId(#[from] getrandom::Error),
+    #[error("the guest's output never came up")]
+    OutputMissing,
+    #[error("cannot start the app: {0}")]
+    Launch(#[from] std::io::Error),
 }
 
 async fn converse(host: Arc<Host>, mut stream: TcpStream, remote: SocketAddr) {
@@ -155,18 +172,29 @@ async fn run_conversation(
         other => return Err(ConversationError::OutOfOrder(name_of(&other), "Request")),
     };
     tracing::info!(guest = %guest.node_name, name = %hello.display_name, mode = ?request.mode, "a guest asks to join");
-    let decision = decide(host, &guest, &hello, &request).await?;
-    let Decision::Accepted { session: id, .. } = decision else {
-        return Ok(send(stream, &Message::Decision(decision)).await?);
+    let entry = match wanted_app(host, &request) {
+        Ok(entry) => entry,
+        Err(reason) => {
+            return Ok(send(stream, &Message::Decision(Decision::Declined(reason))).await?);
+        }
     };
     let session = Session {
-        id,
+        id: Session::new_id()?,
         guest,
-        guest_name: hello.display_name,
+        guest_name: hello.display_name.clone(),
         mode: request.mode,
         viewport: request.viewport,
         started: Instant::now(),
     };
+    let id = session.id;
+    let Some(_seat) = Seat::reserve(&host.sessions, &session) else {
+        tracing::info!(guest = %session.guest.node_name, "already a guest here");
+        let busy = Decision::Declined(DeclineReason::Busy);
+        return Ok(send(stream, &Message::Decision(busy)).await?);
+    };
+    if let Some(reason) = decide(host, &session.guest, &hello, &request, entry.as_ref()).await {
+        return Ok(send(stream, &Message::Decision(Decision::Declined(reason))).await?);
+    }
     if hello.device_key.is_none() || ours.device_key.is_none() {
         tracing::warn!("no media engine on one side; turning the guest away");
         let busy = Decision::Declined(DeclineReason::Busy);
@@ -188,12 +216,17 @@ async fn run_conversation(
         .engine
         .trust(hello.device_key, &session.guest_name, media)
         .await?;
-    let running = match host.engine.wait_connected(device).await {
-        Ok(()) => host.engine.start(&session, device).await,
-        Err(error) => Err(error),
+    let started = async {
+        let titles = match &entry {
+            Some(_) => Some(host.engine.watch_titles(device).await?),
+            None => None,
+        };
+        host.engine.wait_connected(device).await?;
+        let running = host.engine.start(&session, device).await?;
+        Ok::<_, EngineError>((titles, running))
     };
-    let running = match running {
-        Ok(running) => running,
+    let (titles, running) = match started.await {
+        Ok(started) => started,
         Err(error) => {
             tracing::warn!(%error, "the picture did not start");
             if introduced && let Err(error) = host.engine.untrust(device).await {
@@ -202,15 +235,25 @@ async fn run_conversation(
             return Ok(send(stream, &Message::Leave).await?);
         }
     };
-    if let Ok(mut sessions) = host.sessions.lock() {
-        sessions.insert(session.clone());
-    }
     tracing::info!(session = ?id, guest = %session.guest.node_name, guests = host.guests(), "session started");
-    let outcome = attend(stream).await;
-    if let Ok(mut sessions) = host.sessions.lock() {
-        sessions.remove(id);
-    }
-    if let Err(error) = host.engine.stop(running).await {
+    let window = match (entry, titles) {
+        (Some(entry), Some(titles)) => match open_window(&entry, device, titles).await {
+            Ok(window) => Some(window),
+            Err(error) => {
+                tracing::warn!(%error, app = entry.name, "the app did not start");
+                None
+            }
+        },
+        _ => None,
+    };
+    let outcome = match window {
+        Some(window) => attend_window(host, stream, running, window).await,
+        None if session.mode == Mode::Window => Ok(send(stream, &Message::Leave).await?),
+        None => attend(host, stream, running).await,
+    };
+    if let Some(running) = running
+        && let Err(error) = host.engine.stop(running).await
+    {
         tracing::warn!(%error, "the session's feature did not stop");
     }
     if introduced && let Err(error) = host.engine.untrust(device).await {
@@ -237,57 +280,165 @@ async fn expect(stream: &mut TcpStream) -> Result<Message, ConversationError> {
         .map_err(ConversationError::from)
 }
 
+/// The app a window session runs, looked up before anyone is asked about it.
+fn wanted_app(host: &Host, request: &Request) -> Result<Option<DesktopEntry>, DeclineReason> {
+    if !host.hello.capabilities.modes.contains(&request.mode) {
+        return Err(DeclineReason::UnsupportedMode);
+    }
+    if request.mode != Mode::Window {
+        return Ok(None);
+    }
+    let app = request
+        .app
+        .as_ref()
+        .filter(|app| app.is_valid())
+        .ok_or(DeclineReason::NoSuchApp)?;
+    app::find(app).map(Some).map_err(|error| {
+        tracing::info!(%error, "turning a window session away");
+        DeclineReason::NoSuchApp
+    })
+}
+
 async fn decide(
     host: &Host,
     guest: &PeerIdentity,
     hello: &Hello,
     request: &Request,
-) -> Result<Decision, ConversationError> {
-    if !host.hello.capabilities.modes.contains(&request.mode) {
-        return Ok(Decision::Declined(DeclineReason::UnsupportedMode));
-    }
+    entry: Option<&DesktopEntry>,
+) -> Option<DeclineReason> {
     match host.policy.judge(guest, host.this.user) {
-        Verdict::Refuse(reason) => return Ok(Decision::Declined(reason)),
+        Verdict::Refuse(reason) => return Some(reason),
         Verdict::Admit => {}
         Verdict::Ask => {
             let summary = format!("{} wants to join your desktop", hello.display_name);
+            let wish = match entry {
+                Some(entry) => format!("run {} here and see it as a window", entry.name),
+                None => describe(request.mode).to_owned(),
+            };
             let body = format!(
-                "{} ({}) asks to {}.",
-                guest.display_name,
-                guest.node_name,
-                describe(request.mode)
+                "{} ({}) asks to {wish}.",
+                guest.display_name, guest.node_name
             );
             match consent::ask(&summary, &body, host.answer_timeout).await {
                 Ok(Answer::Allowed) => {}
-                Ok(Answer::Declined) => return Ok(Decision::Declined(DeclineReason::UserDeclined)),
-                Ok(Answer::TimedOut) => return Ok(Decision::Declined(DeclineReason::NoAnswer)),
+                Ok(Answer::Declined) => return Some(DeclineReason::UserDeclined),
+                Ok(Answer::TimedOut) => return Some(DeclineReason::NoAnswer),
                 Err(error) => {
                     tracing::warn!(%error, "nobody could be asked");
-                    return Ok(Decision::Declined(DeclineReason::NoAnswer));
+                    return Some(DeclineReason::NoAnswer);
                 }
             }
         }
     }
-    Ok(Decision::Accepted {
-        session: Session::new_id()?,
-        mode: request.mode,
-        media_port: MEDIA_PORT_UNSET,
-    })
+    None
 }
 
 /// Stays with the guest until they leave or the connection drops.
-async fn attend(stream: &mut TcpStream) -> Result<(), ConversationError> {
+async fn attend(
+    host: &Host,
+    stream: &mut TcpStream,
+    running: Option<Running>,
+) -> Result<(), ConversationError> {
     loop {
         match receive(stream).await {
             Ok(Message::Leave) | Err(WireError::Closed) => return Ok(()),
             Ok(Message::Resize(viewport)) => {
-                tracing::debug!(
-                    ?viewport,
-                    "resize requested; crownlink keeps the first size for now"
-                );
+                if let Some(running) = running
+                    && let Err(error) = host.engine.resize(running, viewport).await
+                {
+                    tracing::warn!(%error, ?viewport, "the workspace keeps its size");
+                }
             }
             Ok(other) => tracing::debug!(message = name_of(&other), "ignored mid-session"),
             Err(error) => return Err(error.into()),
+        }
+    }
+}
+
+/// A guest's app and the titles of its window, once the app was started onto its output.
+#[derive(Debug)]
+struct OpenWindow {
+    app: RunningApp,
+    titles: TitleWatch,
+}
+
+async fn open_window(
+    entry: &DesktopEntry,
+    device: DeviceId,
+    mut titles: TitleWatch,
+) -> Result<OpenWindow, ConversationError> {
+    tokio::time::timeout(OUTPUT_READY_TIMEOUT, titles.next())
+        .await
+        .map_err(|_| ConversationError::OutputMissing)??;
+    let app = RunningApp::launch(entry, &app::monitor_output(device))?;
+    tracing::info!(app = entry.name, "the guest's app is starting");
+    Ok(OpenWindow { app, titles })
+}
+
+/// Like [`attend`], while also passing the app's window title down and ending the session
+/// when the window goes away, or when the app ends without ever showing one.
+async fn attend_window(
+    host: &Host,
+    stream: &mut TcpStream,
+    running: Option<Running>,
+    window: OpenWindow,
+) -> Result<(), ConversationError> {
+    let OpenWindow {
+        mut app,
+        mut titles,
+    } = window;
+    let (mut reader, mut writer) = stream.split();
+    let guest = async {
+        loop {
+            match receive(&mut reader).await {
+                Ok(Message::Leave) | Err(WireError::Closed) => return Ok(()),
+                Err(error) => return Err(ConversationError::from(error)),
+                Ok(Message::Resize(viewport)) => {
+                    if let Some(running) = running
+                        && let Err(error) = host.engine.resize(running, viewport).await
+                    {
+                        tracing::warn!(%error, ?viewport, "the window keeps its size");
+                    }
+                }
+                Ok(other) => tracing::debug!(message = name_of(&other), "ignored mid-session"),
+            }
+        }
+    };
+    let window = async {
+        let mut shown = false;
+        let mut app_running = true;
+        loop {
+            tokio::select! {
+                title = titles.next() => {
+                    let title = shown_title(&title?);
+                    if title.is_empty() && shown {
+                        return Ok::<_, ConversationError>(());
+                    }
+                    shown |= !title.is_empty();
+                    send(&mut writer, &Message::Title(title)).await?;
+                }
+                exited = app.exited(), if app_running => {
+                    app_running = false;
+                    tracing::debug!(?exited, "the app's first process ended");
+                    if !shown {
+                        return Ok(());
+                    }
+                }
+            }
+        }
+    };
+    let window_closed = tokio::select! {
+        left = guest => Err(left),
+        closed = window => Ok(closed),
+    };
+    app.stop().await;
+    match window_closed {
+        Err(left) => left,
+        Ok(closed) => {
+            if let Err(error) = closed {
+                tracing::debug!(%error, "the window stopped reporting");
+            }
+            Ok(send(stream, &Message::Leave).await?)
         }
     }
 }
@@ -298,6 +449,7 @@ const fn describe(mode: Mode) -> &'static str {
         Mode::SharedScreen => "see and control your screen",
         Mode::ViewOnly => "watch your screen",
         Mode::Seamless => "move their pointer and keyboard onto this desktop",
+        Mode::Window => "run an app here and see it as a window",
     }
 }
 
@@ -309,5 +461,6 @@ const fn name_of(message: &Message) -> &'static str {
         Message::Ready => "Ready",
         Message::Resize(_) => "Resize",
         Message::Leave => "Leave",
+        Message::Title(_) => "Title",
     }
 }
