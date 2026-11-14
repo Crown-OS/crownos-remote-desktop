@@ -60,8 +60,10 @@ async fn main() -> Result<()> {
     let host = Arc::new(Host::new(api, &config, snapshot, lock));
     let mut terminate = signal(SignalKind::terminate()).context("listening for SIGTERM")?;
     tokio::select! {
-        served = host::serve(host) => served,
-        _ = tokio::signal::ctrl_c() => Ok(()),
-        _ = terminate.recv() => Ok(()),
+        served = host::serve(Arc::clone(&host)) => return served,
+        _ = tokio::signal::ctrl_c() => {}
+        _ = terminate.recv() => {}
     }
+    host.close().await;
+    Ok(())
 }

@@ -53,8 +53,12 @@
   Not tested: the restore for a peer that was paired before.
 - Session lock: remoted follows logind's `LockedHint` for the user's graphical session. It
   declines with `Locked` before the policy and after the answer, and a lock ends a running
-  session. Tested: an unlocked screen admits the guest. Not tested: a real lock, since that locks
-  the session of the person at this machine.
+  session. Tested by setting the hint with `SetLockedHint` on the live session and back: a
+  request while locked got `Locked`, and a lock mid-session ended a window session and stopped
+  its app. Not tested: crownpositor's own lock screen.
+- Shutdown: on SIGTERM or Ctrl-C, remoted ends each session as a lock does (Leave, stop the
+  feature and the app, forget or restore the guest), and waits up to 5 s. Tested with a window
+  session: the app stopped and the guest was forgotten in the host's crownlink.
 
 ## Next, in order
 

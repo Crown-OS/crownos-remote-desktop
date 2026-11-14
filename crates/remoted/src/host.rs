@@ -13,6 +13,7 @@ use crownos_remote_rendezvous::{
 };
 use crownos_tailnet::{LocalApi, Peer, PeerIdentity, Snapshot, TailnetError};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::watch;
 use tokio::task::JoinSet;
 
 use crate::app::{self, DesktopEntry, RunningApp};
@@ -29,6 +30,9 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 const MEDIA_PORT_UNSET: u16 = 0;
 /// The compositor names the window in front within a loop iteration of creating the output.
 const OUTPUT_READY_TIMEOUT: Duration = Duration::from_secs(5);
+/// Long enough for an app's grace period and crownlink's release of the guest.
+const SHUTDOWN_GRACE: Duration = Duration::from_secs(5);
+const SHUTDOWN_POLL: Duration = Duration::from_millis(50);
 
 #[derive(Debug)]
 pub(crate) struct Host {
@@ -41,6 +45,23 @@ pub(crate) struct Host {
     engine: Engine,
     sessions: Mutex<Sessions>,
     lock: Option<ScreenLock>,
+    closing: watch::Sender<bool>,
+}
+
+/// Why the host ends a session the guest did not leave.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Ending {
+    ScreenLocked,
+    HostStopping,
+}
+
+impl std::fmt::Display for Ending {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::ScreenLocked => "the screen locked",
+            Self::HostStopping => "remoted is stopping",
+        })
+    }
 }
 
 impl Host {
@@ -80,6 +101,24 @@ impl Host {
             engine: Engine,
             sessions: Mutex::new(Sessions::default()),
             lock,
+            closing: watch::Sender::new(false),
+        }
+    }
+
+    /// Ends every attended session, then waits a moment for each to clean up after itself.
+    pub(crate) async fn close(&self) {
+        self.closing.send_replace(true);
+        let deadline = tokio::time::Instant::now() + SHUTDOWN_GRACE;
+        while self.guests() > 0 && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(SHUTDOWN_POLL).await;
+        }
+    }
+
+    async fn ending(&self) -> Ending {
+        let mut closing = self.closing.subscribe();
+        tokio::select! {
+            () = self.locked() => Ending::ScreenLocked,
+            _ = closing.wait_for(|closing| *closing) => Ending::HostStopping,
         }
     }
 
@@ -376,8 +415,8 @@ async fn attend(
     loop {
         let received = tokio::select! {
             received = receive(stream) => received,
-            () = host.locked() => {
-                tracing::info!("the screen locked; ending the session");
+            ending = host.ending() => {
+                tracing::info!(%ending, "ending the session");
                 return Ok(send(stream, &Message::Leave).await?);
             }
         };
@@ -471,8 +510,8 @@ async fn attend_window(
     let window_closed = tokio::select! {
         left = guest => Err(left),
         closed = window => Ok(closed),
-        () = host.locked() => {
-            tracing::info!("the screen locked; ending the session");
+        ending = host.ending() => {
+            tracing::info!(%ending, "ending the session");
             Ok(Ok(()))
         }
     };

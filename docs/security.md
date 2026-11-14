@@ -51,7 +51,9 @@ intended replacement, so that only the compositor's own UI can answer.
   session, which crownpositor sets while its lock screen is up. A request is declined with
   `Locked` when the screen is locked before the policy runs or after the user answers. A lock
   during a session ends it: the host sends `Leave`, stops the feature and stops a window
-  session's app. A hint that cannot be read counts as locked. Without logind or a graphical
+  session's app. Guest input reaches crownpositor as injected input, which counts as activity,
+  so a guest who works keeps the idle lock away; a view-only guest does not, and the idle lock
+  ends a view-only session. A hint that cannot be read counts as locked. Without logind or a graphical
   session, remoted logs a warning and admits guests without this check.
 
 ## Transport
@@ -62,7 +64,8 @@ the media source address must match the rendezvous peer, and a datagram from any
 dropped before decryption.
 
 The guest is trusted in crownlink by the llts key it sent, for the session: it is forgotten when
-it leaves unless the user had paired it before. While trusted, each side allows the other only the
+it leaves unless the user had paired it before, and also when remoted stops on SIGTERM. If
+remoted is killed, the guest stays trusted until the user forgets it in Settings. While trusted, each side allows the other only the
 crownlink feature of the mode: Monitor for own workspace and window, Mirror for shared and
 view-only, Unicursor for seamless. The llts node refuses a request for any other feature, so a
 guest cannot ask for the host's camera or files, and the host cannot ask for the guest's screen.
