@@ -58,10 +58,14 @@ the media source address must match the rendezvous peer, and a datagram from any
 dropped before decryption.
 
 The guest is trusted in crownlink by the llts key it sent, for the session: it is forgotten when
-it leaves unless the user had paired it before. While trusted it is a crownlink peer with the
-default feature set, so its own crownlink could ask the host for more than the session granted,
-such as a mirror with input during a view-only session; narrowing the guest's features per mode
-is planned. Any local process can call `trust_computer` on crownlink's socket, as it can call
+it leaves unless the user had paired it before. While trusted, each side allows the other only the
+crownlink feature of the mode: Monitor for own workspace and window, Mirror for shared and
+view-only, Unicursor for seamless. The llts node refuses a request for any other feature, so a
+guest cannot ask for the host's camera or files, and the host cannot ask for the guest's screen.
+A peer that the user paired before gets its old features back when the session ends; if remoted
+stops before that, the peer keeps only the session's feature until the user changes it in
+Settings. Within Mirror, a view-only guest can still stop the mirror and ask for one with input;
+crownlink has no per-peer limit on input yet. Any local process can call `trust_computer` on crownlink's socket, as it can call
 every other crownlink method: the socket is the user's.
 
 ## Private data

@@ -18,7 +18,7 @@ use tokio::task::JoinSet;
 use crate::app::{self, DesktopEntry, RunningApp};
 use crate::config::RemoteDesktop;
 use crate::consent::{self, Answer};
-use crate::engine::{Engine, EngineError, Running, TitleWatch};
+use crate::engine::{Engine, EngineError, Running, TitleWatch, Trusted};
 use crate::policy::{Policy, Verdict};
 use crate::session::{Seat, Session, Sessions};
 
@@ -212,11 +212,13 @@ async fn run_conversation(
         other => return Err(ConversationError::OutOfOrder(name_of(&other), "Ready")),
     }
     let media = SocketAddr::new(remote.ip(), hello.media_port);
-    let (device, introduced) = host
+    let trusted = host
         .engine
         .trust(hello.device_key, &session.guest_name, media)
         .await?;
+    let device = trusted.device;
     let started = async {
+        host.engine.narrow(trusted, session.mode).await?;
         let titles = match &entry {
             Some(_) => Some(host.engine.watch_titles(device).await?),
             None => None,
@@ -229,9 +231,7 @@ async fn run_conversation(
         Ok(started) => started,
         Err(error) => {
             tracing::warn!(%error, "the picture did not start");
-            if introduced && let Err(error) = host.engine.untrust(device).await {
-                tracing::debug!(%error, "the guest stays trusted in crownlink");
-            }
+            release(host, trusted).await;
             return Ok(send(stream, &Message::Leave).await?);
         }
     };
@@ -256,14 +256,18 @@ async fn run_conversation(
     {
         tracing::warn!(%error, "the session's feature did not stop");
     }
-    if introduced && let Err(error) = host.engine.untrust(device).await {
-        tracing::debug!(%error, "the guest was already forgotten");
-    }
+    release(host, trusted).await;
     tracing::info!(session = ?id, lasted = ?session.started.elapsed(), "session ended");
     outcome
 }
 
 /// Who is calling, as tailscaled vouches for the source address.
+async fn release(host: &Host, trusted: Trusted) {
+    if let Err(error) = host.engine.release(trusted).await {
+        tracing::warn!(%error, "the guest keeps the features of its session in crownlink");
+    }
+}
+
 async fn identify(host: &Host, remote: SocketAddr) -> Result<PeerIdentity, ConversationError> {
     let api = host.api.clone();
     let address = remote.ip();

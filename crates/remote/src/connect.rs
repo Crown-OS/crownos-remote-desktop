@@ -92,7 +92,12 @@ pub(crate) async fn run(options: Options) -> Result<()> {
                 Some(key) => {
                     let media = SocketAddr::new(address, media_port);
                     match crownlink::trust(key, &theirs.display_name, media).await {
-                        Ok(trusted) => Some(trusted),
+                        Ok(trusted) => {
+                            if let Err(error) = crownlink::narrow(trusted, mode).await {
+                                println!("the host may ask this machine for more: {error:#}");
+                            }
+                            Some(trusted)
+                        }
                         Err(error) => {
                             println!("no picture: {error:#}");
                             None
@@ -104,7 +109,7 @@ pub(crate) async fn run(options: Options) -> Result<()> {
                     None
                 }
             };
-            let device = trusted.map(|(device, _)| device);
+            let device = trusted.map(|trusted| trusted.device);
             let sizes = match device {
                 Some(device) if matches!(mode, Mode::OwnWorkspace | Mode::Window) => {
                     ViewerSizes::watch(device)
@@ -133,8 +138,8 @@ pub(crate) async fn run(options: Options) -> Result<()> {
             {
                 println!("{error:#}");
             }
-            if let Some((device, true)) = trusted
-                && let Err(error) = crownlink::untrust(device).await
+            if let Some(trusted) = trusted
+                && let Err(error) = crownlink::release(trusted).await
             {
                 println!("{error:#}");
             }

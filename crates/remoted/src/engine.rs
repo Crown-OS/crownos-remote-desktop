@@ -14,13 +14,14 @@ use std::net::SocketAddr;
 use std::time::Duration;
 
 use crownlink_linux::ipc::proto::crownlink::{
-    MonitorTitleChanged, devices, forget, local_identity, set_monitor_mode, start_mirror,
-    start_monitor, stop, trust_computer,
+    MonitorTitleChanged, devices, features, forget, local_identity, set_feature, set_monitor_mode,
+    start_mirror, start_monitor, stop, trust_computer,
 };
 use crownlink_linux::ipc::proto::{
-    DeviceId, Direction, Edge, Feature, LocalIdentity, MirrorOptions, MonitorMode, MonitorOptions,
-    VideoLimits,
+    DeviceId, Direction, Edge, Feature, FeatureSet, LocalIdentity, MirrorOptions, MonitorMode,
+    MonitorOptions, VideoLimits,
 };
+use crownos_ipc::adapter::tokio::AsyncClient;
 use crownos_remote_rendezvous::{DeviceKey, Mode, Viewport};
 
 use crate::session::Session;
@@ -42,6 +43,8 @@ pub(crate) enum EngineError {
 /// is not coming.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const CONNECT_POLL: Duration = Duration::from_millis(250);
+const LISTED_TIMEOUT: Duration = Duration::from_secs(2);
+const LISTED_POLL: Duration = Duration::from_millis(50);
 
 /// What was started for a guest, so it can be stopped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,12 +53,21 @@ pub(crate) struct Running {
     feature: Feature,
 }
 
+/// A guest crownlink trusts for one session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Trusted {
+    pub(crate) device: DeviceId,
+    /// What a device the user paired before was allowed, given back when the session ends.
+    /// `None` for a device this session introduced, which is forgotten instead.
+    paired_with: Option<FeatureSet>,
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct Engine;
 
 /// The titles of the window in front on one guest's monitor, as crownlink hears them.
 pub(crate) struct TitleWatch {
-    link: crownos_ipc::adapter::tokio::AsyncClient,
+    link: AsyncClient,
     device: DeviceId,
 }
 
@@ -89,14 +101,14 @@ impl Engine {
             .await?)
     }
 
-    /// Trusts the peer behind `key` at `address` and returns the id crownlink knows it by,
-    /// and whether this session introduced it: a device the user paired before stays paired.
+    /// Trusts the peer behind `key` at `address`. A device the user paired before stays paired
+    /// when the session ends.
     pub(crate) async fn trust(
         &self,
         key: Option<DeviceKey>,
         name: &str,
         address: SocketAddr,
-    ) -> Result<(DeviceId, bool), EngineError> {
+    ) -> Result<Trusted, EngineError> {
         let key = key.ok_or(EngineError::NoDeviceKey)?;
         let mut link = crownlink_client()?;
         let known = link.call::<devices>(&devices {}, Vec::new()).await?;
@@ -111,7 +123,35 @@ impl Engine {
                 Vec::new(),
             )
             .await?;
-        Ok((device, !paired_before))
+        let paired_with = if paired_before {
+            Some(allowed(&mut link, device).await?)
+        } else {
+            None
+        };
+        Ok(Trusted {
+            device,
+            paired_with,
+        })
+    }
+
+    /// Allows the guest only the feature its mode streams, so its crownlink cannot ask this
+    /// machine for anything else while the session lasts.
+    pub(crate) async fn narrow(&self, trusted: Trusted, mode: Mode) -> Result<(), EngineError> {
+        allow(trusted.device, FeatureSet::EMPTY.with(feature_for(mode))).await
+    }
+
+    /// Ends the session's trust: a guest this session introduced is forgotten, and a device
+    /// paired before gets its features back.
+    pub(crate) async fn release(&self, trusted: Trusted) -> Result<(), EngineError> {
+        match trusted.paired_with {
+            Some(paired_with) => allow(trusted.device, paired_with).await,
+            None => {
+                let mut link = crownlink_client()?;
+                link.call::<forget>(&forget { id: trusted.device }, Vec::new())
+                    .await?;
+                Ok(())
+            }
+        }
     }
 
     /// Starts listening for titles before the monitor exists, so the first is not missed.
@@ -219,14 +259,51 @@ impl Engine {
         .await?;
         Ok(())
     }
+}
 
-    /// Forgets a guest once its session ended, so trust lasts exactly one session.
-    pub(crate) async fn untrust(&self, device: DeviceId) -> Result<(), EngineError> {
-        let mut link = crownlink_client()?;
-        link.call::<forget>(&forget { id: device }, Vec::new())
-            .await?;
-        Ok(())
+/// The one crownlink feature a mode streams over.
+pub(crate) const fn feature_for(mode: Mode) -> Feature {
+    match mode {
+        Mode::OwnWorkspace | Mode::Window => Feature::Monitor,
+        Mode::SharedScreen | Mode::ViewOnly => Feature::Mirror,
+        Mode::Seamless => Feature::Unicursor,
     }
+}
+
+/// crownlink lists a device a moment after it was told to trust it.
+async fn allowed(link: &mut AsyncClient, device: DeviceId) -> Result<FeatureSet, EngineError> {
+    let deadline = tokio::time::Instant::now() + LISTED_TIMEOUT;
+    loop {
+        match link
+            .call::<features>(&features { id: device }, Vec::new())
+            .await
+        {
+            Ok(allowed) => return Ok(allowed),
+            Err(error) if tokio::time::Instant::now() >= deadline => return Err(error.into()),
+            Err(_) => tokio::time::sleep(LISTED_POLL).await,
+        }
+    }
+}
+
+/// Sets `device`'s features to `wanted`, changing only those that differ.
+async fn allow(device: DeviceId, wanted: FeatureSet) -> Result<(), EngineError> {
+    let mut link = crownlink_client()?;
+    let current = allowed(&mut link, device).await?;
+    for feature in Feature::ALL {
+        let enabled = wanted.contains(feature);
+        if current.contains(feature) != enabled {
+            link.call::<set_feature>(
+                &set_feature {
+                    id: device,
+                    feature,
+                    enabled,
+                },
+                Vec::new(),
+            )
+            .await?;
+        }
+    }
+    Ok(())
 }
 
 const fn monitor_mode(viewport: Viewport) -> MonitorMode {

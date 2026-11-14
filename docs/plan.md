@@ -44,6 +44,13 @@
   host declined the mode. On SIGTERM, remoted stops the apps it started.
 - Packaging: `crownos-remoted.service` user unit in crownos-iso `packaging/crownos-base`,
   installed, not enabled.
+- Narrow features per mode: after trust, each side allows the other only the crownlink feature
+  of the mode (Monitor, Mirror or Unicursor). At the end, a peer that this session introduced is
+  forgotten, and a peer that the user paired before gets its old features back. crownlink's
+  `set_feature` now sends one change to its runtime, not the full cached set, because a stale
+  set turned features on again. `trust_computer` now lists the device immediately. Tested on a
+  nested crownpositor: during a window session, both daemons stored only Monitor for the peer.
+  Not tested: the restore for a peer that was paired before.
 
 ## Next, in order
 
@@ -53,20 +60,18 @@
 2. **Two machines.** Every run so far was on one machine. Run shared screen with input (not
    exercised yet), seamless, and window mode between two CrownOS machines, one of them across a
    DERP relay.
-3. **Narrow the guest's crownlink features per mode** (see security.md), so a view-only or window
-   guest cannot ask for a mirror with input.
-4. **Participant seat** (shared with the agent cursor, crownpositor issue #10): one seat per
+3. **Participant seat** (shared with the agent cursor, crownpositor issue #10): one seat per
    guest, Figma-style cursor with the account's display name, focus confined to the guest's
    workspace. Mark the guest workspace as a card in SpaceControl.
-5. **Consent through the portal** instead of a crownotify card; session-lock handling
+4. **Consent through the portal** instead of a crownotify card; session-lock handling
    (decline with `Locked`, end on lock).
-6. **Tailnet-aware bitrate.** Read the route per peer; start relayed sessions lower; show the
+5. **Tailnet-aware bitrate.** Read the route per peer; start relayed sessions lower; show the
    route in the bar indicator. Bench llts at 50 to 150 ms RTT with jitter and tune the
    retransmit horizon.
-7. **Settings and bar.** A Remote Desktop pane in crownos-settings for the section above and the
+6. **Settings and bar.** A Remote Desktop pane in crownos-settings for the section above and the
    list of guests; a crownbar indicator with revoke per guest; the Settings toggle enables the
    user unit.
-8. **Audio and clipboard** over the existing llts streams; file drop through ffsp.
+7. **Audio and clipboard** over the existing llts streams; file drop through ffsp.
 
 ## Not planned
 

@@ -6,18 +6,20 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use crownlink_linux::ipc::proto::crownlink::{
-    ViewerResized, devices, forget, local_identity, set_unicursor_edge, set_viewer_title, stop,
-    trust_computer,
+    ViewerResized, devices, features, forget, local_identity, set_feature, set_unicursor_edge,
+    set_viewer_title, stop, trust_computer,
 };
-use crownlink_linux::ipc::proto::{DeviceId, Edge as LinkEdge, Feature, LocalIdentity};
+use crownlink_linux::ipc::proto::{DeviceId, Edge as LinkEdge, Feature, FeatureSet, LocalIdentity};
 use crownos_ipc::adapter::tokio::AsyncClient;
-use crownos_remote_rendezvous::{DeviceKey, Edge};
+use crownos_remote_rendezvous::{DeviceKey, Edge, Mode};
 
 const SERVICE: &str = "crownlink";
 const IPC_DIR: &str = "CROWNLINK_IPC_DIR";
 /// The host dials once it trusted this machine, which can take a relay's few round trips.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const CONNECT_POLL: Duration = Duration::from_millis(250);
+const LISTED_TIMEOUT: Duration = Duration::from_secs(2);
+const LISTED_POLL: Duration = Duration::from_millis(50);
 
 fn client() -> Result<AsyncClient> {
     let client = match std::env::var_os(IPC_DIR).map(PathBuf::from) {
@@ -35,13 +37,17 @@ pub(crate) async fn identity() -> Option<LocalIdentity> {
         .ok()
 }
 
-/// Trusts the host, returning its id and whether this session introduced it; a host the user
-/// paired before is left paired afterwards.
-pub(crate) async fn trust(
-    key: DeviceKey,
-    name: &str,
-    address: SocketAddr,
-) -> Result<(DeviceId, bool)> {
+/// The host, as crownlink trusts it for one session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Trusted {
+    pub(crate) device: DeviceId,
+    /// What a host the user paired before was allowed, given back when the session ends.
+    /// `None` for a host this session introduced, which is forgotten instead.
+    paired_with: Option<FeatureSet>,
+}
+
+/// Trusts the host. A host the user paired before stays paired when the session ends.
+pub(crate) async fn trust(key: DeviceKey, name: &str, address: SocketAddr) -> Result<Trusted> {
     let mut link = client()?;
     let known = link
         .call::<devices>(&devices {}, Vec::new())
@@ -59,14 +65,82 @@ pub(crate) async fn trust(
         )
         .await
         .context("crownlink refused to trust the host")?;
-    Ok((device, !paired_before))
+    let paired_with = if paired_before {
+        Some(allowed(&mut link, device).await?)
+    } else {
+        None
+    };
+    Ok(Trusted {
+        device,
+        paired_with,
+    })
 }
 
-pub(crate) async fn untrust(device: DeviceId) -> Result<()> {
+/// Allows the host only the feature the mode streams, so it cannot ask this machine for its
+/// screen, camera or files while the session lasts.
+pub(crate) async fn narrow(trusted: Trusted, mode: Mode) -> Result<()> {
+    allow(trusted.device, FeatureSet::EMPTY.with(feature_for(mode))).await
+}
+
+/// Ends the session's trust: a host this session introduced is forgotten, and a host paired
+/// before gets its features back.
+pub(crate) async fn release(trusted: Trusted) -> Result<()> {
+    match trusted.paired_with {
+        Some(paired_with) => allow(trusted.device, paired_with).await,
+        None => {
+            let mut link = client()?;
+            link.call::<forget>(&forget { id: trusted.device }, Vec::new())
+                .await
+                .context("crownlink kept the host trusted")?;
+            Ok(())
+        }
+    }
+}
+
+const fn feature_for(mode: Mode) -> Feature {
+    match mode {
+        Mode::OwnWorkspace | Mode::Window => Feature::Monitor,
+        Mode::SharedScreen | Mode::ViewOnly => Feature::Mirror,
+        Mode::Seamless => Feature::Unicursor,
+    }
+}
+
+/// crownlink lists a device a moment after it was told to trust it.
+async fn allowed(link: &mut AsyncClient, device: DeviceId) -> Result<FeatureSet> {
+    let deadline = tokio::time::Instant::now() + LISTED_TIMEOUT;
+    loop {
+        match link
+            .call::<features>(&features { id: device }, Vec::new())
+            .await
+        {
+            Ok(allowed) => return Ok(allowed),
+            Err(error) if tokio::time::Instant::now() >= deadline => {
+                return Err(error).context("crownlink did not say what the host may use");
+            }
+            Err(_) => tokio::time::sleep(LISTED_POLL).await,
+        }
+    }
+}
+
+/// Sets the host's features to `wanted`, changing only those that differ.
+async fn allow(device: DeviceId, wanted: FeatureSet) -> Result<()> {
     let mut link = client()?;
-    link.call::<forget>(&forget { id: device }, Vec::new())
-        .await
-        .context("crownlink kept the host trusted")?;
+    let current = allowed(&mut link, device).await?;
+    for feature in Feature::ALL {
+        let enabled = wanted.contains(feature);
+        if current.contains(feature) != enabled {
+            link.call::<set_feature>(
+                &set_feature {
+                    id: device,
+                    feature,
+                    enabled,
+                },
+                Vec::new(),
+            )
+            .await
+            .with_context(|| format!("crownlink did not change {feature:?} for the host"))?;
+        }
+    }
     Ok(())
 }
 
