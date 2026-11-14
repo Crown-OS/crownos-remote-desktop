@@ -43,11 +43,12 @@ The host sees a card naming the account and machine that asks, with Allow and De
 
 ## Status
 
-Shared-screen and view-only sessions work end to end between two crownlink daemons on one
-tailnet: the guest is attributed by tailscaled, judged by the policy, asked about on the host's
-screen; the two crownlinks trust each other by key through the rendezvous, connect over llts, and
-the host's screen is decoded and presented in a viewer window on the guest with no copies. Own
-workspace and seamless mode wait on the items in [docs/plan.md](docs/plan.md). [docs/architecture.md](docs/architecture.md)
+A view-only session works end to end between two crownlink daemons on one tailnet: the guest is
+attributed by tailscaled, judged by the policy, asked about on the host's screen; the two
+crownlinks trust each other by key through the rendezvous, connect over llts, and the host's
+screen is decoded and presented in a viewer window on the guest with no copies. Shared screen
+uses the same pipeline with input forwarded, which has not been exercised yet; own workspace and
+seamless mode wait on the items in [docs/plan.md](docs/plan.md). [docs/architecture.md](docs/architecture.md)
 explains how the pieces fit and why it is cheap on the wire and the GPU;
 [docs/security.md](docs/security.md) says who gets in and what they can do.
 

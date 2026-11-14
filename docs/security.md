@@ -49,9 +49,12 @@ its own session keys from a Noise handshake, so a media packet is authenticated 
 the media source address must match the rendezvous peer, and a datagram from anywhere else is
 dropped before decryption.
 
-Interim: the host finds the guest among crownlink's paired computers by the display name the
-guest sent, not by the identity tailscaled attributed. An admitted caller could name another
-paired computer. Key-based trust (plan item 1) replaces the lookup.
+The guest is trusted in crownlink by the llts key it sent, for the session: it is forgotten when
+it leaves unless the user had paired it before. While trusted it is a crownlink peer with the
+default feature set, so its own crownlink could ask the host for more than the session granted,
+such as a mirror with input during a view-only session; narrowing the guest's features per mode
+is planned. Any local process can call `trust_computer` on crownlink's socket, as it can call
+every other crownlink method: the socket is the user's.
 
 ## Private data
 

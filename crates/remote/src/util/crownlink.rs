@@ -4,7 +4,7 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 
 use anyhow::{Context, Result};
-use crownlink_linux::ipc::proto::crownlink::{forget, local_identity, trust_computer};
+use crownlink_linux::ipc::proto::crownlink::{devices, forget, local_identity, trust_computer};
 use crownlink_linux::ipc::proto::{DeviceId, LocalIdentity};
 use crownos_ipc::adapter::tokio::AsyncClient;
 use crownos_remote_rendezvous::DeviceKey;
@@ -28,18 +28,31 @@ pub(crate) async fn identity() -> Option<LocalIdentity> {
         .ok()
 }
 
-pub(crate) async fn trust(key: DeviceKey, name: &str, address: SocketAddr) -> Result<DeviceId> {
+/// Trusts the host, returning its id and whether this session introduced it; a host the user
+/// paired before is left paired afterwards.
+pub(crate) async fn trust(
+    key: DeviceKey,
+    name: &str,
+    address: SocketAddr,
+) -> Result<(DeviceId, bool)> {
     let mut link = client()?;
-    link.call::<trust_computer>(
-        &trust_computer {
-            key: key.0,
-            name: name.to_owned(),
-            address: address.to_string(),
-        },
-        Vec::new(),
-    )
-    .await
-    .context("crownlink refused to trust the host")
+    let known = link
+        .call::<devices>(&devices {}, Vec::new())
+        .await
+        .context("crownlink did not list its devices")?;
+    let paired_before = known.iter().any(|info| info.id.0 == key.0 && info.trusted);
+    let device = link
+        .call::<trust_computer>(
+            &trust_computer {
+                key: key.0,
+                name: name.to_owned(),
+                address: address.to_string(),
+            },
+            Vec::new(),
+        )
+        .await
+        .context("crownlink refused to trust the host")?;
+    Ok((device, !paired_before))
 }
 
 pub(crate) async fn untrust(device: DeviceId) -> Result<()> {

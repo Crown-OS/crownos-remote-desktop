@@ -85,7 +85,7 @@ pub(crate) async fn run(options: Options) -> Result<()> {
                 Some(key) => {
                     let media = SocketAddr::new(address, media_port);
                     match crownlink::trust(key, &theirs.display_name, media).await {
-                        Ok(device) => Some(device),
+                        Ok((device, introduced)) => introduced.then_some(device),
                         Err(error) => {
                             println!("no picture: {error:#}");
                             None

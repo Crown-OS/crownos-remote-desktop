@@ -62,16 +62,19 @@ impl Engine {
             .await?)
     }
 
-    /// Trusts the peer behind `key` at `address` and returns the id crownlink knows it by.
+    /// Trusts the peer behind `key` at `address` and returns the id crownlink knows it by,
+    /// and whether this session introduced it: a device the user paired before stays paired.
     pub(crate) async fn trust(
         &self,
         key: Option<DeviceKey>,
         name: &str,
         address: SocketAddr,
-    ) -> Result<DeviceId, EngineError> {
+    ) -> Result<(DeviceId, bool), EngineError> {
         let key = key.ok_or(EngineError::NoDeviceKey)?;
         let mut link = crownlink_client()?;
-        Ok(link
+        let known = link.call::<devices>(&devices {}, Vec::new()).await?;
+        let paired_before = known.iter().any(|info| info.id.0 == key.0 && info.trusted);
+        let device = link
             .call::<trust_computer>(
                 &trust_computer {
                     key: key.0,
@@ -80,7 +83,8 @@ impl Engine {
                 },
                 Vec::new(),
             )
-            .await?)
+            .await?;
+        Ok((device, !paired_before))
     }
 
     /// Waits for crownlink's llts session with `device` to come up, which the trust started.

@@ -184,7 +184,7 @@ async fn run_conversation(
         other => return Err(ConversationError::OutOfOrder(name_of(&other), "Ready")),
     }
     let media = SocketAddr::new(remote.ip(), hello.media_port);
-    let device = host
+    let (device, introduced) = host
         .engine
         .trust(hello.device_key, &session.guest_name, media)
         .await?;
@@ -196,7 +196,7 @@ async fn run_conversation(
         Ok(running) => running,
         Err(error) => {
             tracing::warn!(%error, "the picture did not start");
-            if let Err(error) = host.engine.untrust(device).await {
+            if introduced && let Err(error) = host.engine.untrust(device).await {
                 tracing::debug!(%error, "the guest stays trusted in crownlink");
             }
             return Ok(send(stream, &Message::Leave).await?);
@@ -213,7 +213,7 @@ async fn run_conversation(
     if let Err(error) = host.engine.stop(running).await {
         tracing::warn!(%error, "the session's feature did not stop");
     }
-    if let Err(error) = host.engine.untrust(device).await {
+    if introduced && let Err(error) = host.engine.untrust(device).await {
         tracing::debug!(%error, "the guest was already forgotten");
     }
     tracing::info!(session = ?id, lasted = ?session.started.elapsed(), "session ended");
