@@ -62,20 +62,24 @@ intended replacement, so that only the compositor's own UI can answer.
 ## Transport
 
 Rendezvous and media both travel inside the tailnet. llts additionally seals every datagram with
-its own session keys from a Noise handshake, so a media packet is authenticated twice. Planned:
-the media source address must match the rendezvous peer, and a datagram from anywhere else is
-dropped before decryption.
+its own session keys from a Noise handshake, so a media packet is authenticated twice. The media
+source must be the host the rendezvous came from: `trust_computer` pins the peer to that address
+in crownlink's llts driver, and a datagram or reconnect from another host is dropped before
+decryption. The pin lives in memory; after crownlink restarts, a guest that is still trusted is
+admitted from anywhere until it is forgotten.
 
 The guest is trusted in crownlink by the llts key it sent, for the session: it is forgotten when
 it leaves unless the user had paired it before, and also when remoted stops on SIGTERM. If
 remoted is killed, the guest stays trusted until the user forgets it in Settings. While trusted, each side allows the other only the
 crownlink feature of the mode: Monitor for own workspace and window, Mirror for shared and
-view-only, Unicursor for seamless. The llts node refuses a request for any other feature, so a
-guest cannot ask for the host's camera or files, and the host cannot ask for the guest's screen.
+view-only, Unicursor for seamless. The host also grants `RemoteInput` in every mode but view
+only. The llts node refuses a request for any other feature, so a guest cannot ask for the
+host's camera or files, and the host cannot ask for the guest's screen.
 A peer that the user paired before gets its old features back when the session ends; if remoted
 stops before that, the peer keeps only the session's feature until the user changes it in
-Settings. Within Mirror, a view-only guest can still stop the mirror and ask for one with input;
-crownlink has no per-peer limit on input yet. Any local process can call `trust_computer` on crownlink's socket, as it can call
+Settings. A view-only guest that stops the mirror and asks for one with input is refused: a
+mirror that takes input needs `RemoteInput`, and crownlink drops input from a peer without it.
+Locking, volume and media keys need `DeviceControl`, which no guest gets. Any local process can call `trust_computer` on crownlink's socket, as it can call
 every other crownlink method: the socket is the user's.
 
 ## Private data

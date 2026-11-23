@@ -64,6 +64,17 @@
 - Shutdown: on SIGTERM or Ctrl-C, remoted ends each session as a lock does (Leave, stop the
   feature and the app, forget or restore the guest), and waits up to 5 s. Tested with a window
   session: the app stopped and the guest was forgotten in the host's crownlink.
+- Guest limits: llts has two grants, `RemoteInput` and `DeviceControl`, that only the user's
+  choice decides. A mirror that takes input needs `RemoteInput`, and crownlink drops input from
+  a peer without it; lock, volume, media keys and the media and volume documents need
+  `DeviceControl`. The host grants a guest `RemoteInput` in every mode but view only. Old
+  feature stores (`features.pc`, Android `peer_features.bin`) move to a v2 file that gives every
+  device both grants. `trust_computer` pins the guest to its rendezvous host. Tested on a nested
+  crownpositor: a view-only guest that stopped the mirror and asked for one with input was
+  refused by the host's llts node and no pipeline started; shared screen granted Mirror and
+  RemoteInput; with the pin, own workspace and view only connected and started both pipelines.
+  Not tested: frames reaching the viewer (the nested window was hidden), and crownlink's drop of
+  input from a peer without `RemoteInput`, since the refusal came first at the node.
 
 ## Next, in order
 

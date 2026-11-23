@@ -140,10 +140,10 @@ impl Engine {
         })
     }
 
-    /// Allows the guest only the feature its mode streams, so its crownlink cannot ask this
-    /// machine for anything else while the session lasts.
+    /// Allows the guest only what its mode needs, so its crownlink cannot ask this machine for
+    /// anything else while the session lasts.
     pub(crate) async fn narrow(&self, trusted: Trusted, mode: Mode) -> Result<(), EngineError> {
-        allow(trusted.device, FeatureSet::EMPTY.with(feature_for(mode))).await
+        allow(trusted.device, granted_to_guest(mode)).await
     }
 
     /// Ends the session's trust: a guest this session introduced is forgotten, and a device
@@ -267,12 +267,18 @@ impl Engine {
     }
 }
 
-/// The one crownlink feature a mode streams over.
-pub(crate) const fn feature_for(mode: Mode) -> Feature {
-    match mode {
+/// The crownlink feature a mode streams over, with this machine's seat for every mode but
+/// view only.
+const fn granted_to_guest(mode: Mode) -> FeatureSet {
+    let streamed = match mode {
         Mode::OwnWorkspace | Mode::Window => Feature::Monitor,
         Mode::SharedScreen | Mode::ViewOnly => Feature::Mirror,
         Mode::Seamless => Feature::Unicursor,
+    };
+    let granted = FeatureSet::EMPTY.with(streamed);
+    match mode {
+        Mode::ViewOnly => granted,
+        _ => granted.with(Feature::RemoteInput),
     }
 }
 
@@ -326,5 +332,29 @@ fn limits_for(viewport: Viewport) -> VideoLimits {
         max_width: viewport.width,
         max_height: viewport.height,
         max_fps: u16::try_from(viewport.refresh_mhz / MILLIHERTZ_PER_HERTZ).unwrap_or(u16::MAX),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_view_only_guest_gets_no_seat() {
+        for mode in [
+            Mode::OwnWorkspace,
+            Mode::Window,
+            Mode::SharedScreen,
+            Mode::Seamless,
+        ] {
+            assert!(
+                granted_to_guest(mode).contains(Feature::RemoteInput),
+                "{mode:?}"
+            );
+        }
+        let view_only = granted_to_guest(Mode::ViewOnly);
+        assert!(view_only.contains(Feature::Mirror));
+        assert!(!view_only.contains(Feature::RemoteInput));
+        assert!(!view_only.contains(Feature::DeviceControl));
     }
 }
